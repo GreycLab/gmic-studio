@@ -1,0 +1,22 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body.gmic-busy,
+body.gmic-busy * {
+  cursor: wait !important;
+}
+
+@keyframes gmic-chenillard {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+.animate-chenillard {
+  width: 35%;
+  animation: gmic-chenillard 1.3s ease-in-out infinite;
+}
