@@ -158,7 +158,7 @@ def parse_gmic_studio_json(json_path: Path, thumb_dir: Path) -> list[dict[str, A
                     "responsivity": int(p.get("responsivity", 1)),
                 }
 
-                # Support unifié de "value" (format actuel) et repli sur "default"
+                # Unified support for "value" (current format) with fallback to "default"
                 raw_val = p.get("value", p.get("default"))
 
                 if ptype == "int":

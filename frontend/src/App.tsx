@@ -845,7 +845,7 @@ export default function App() {
       .filter((c) => c.filters.length > 0);
   }, [categories, search]);
 
-  // Liste ordonnée des lignes visibles dans l'arbre pour navigation clavier ↑ / ↓ / Enter
+  // Ordered list of visible tree rows for keyboard navigation (↑ / ↓ / Enter)
   const visibleTreeRows = useMemo(() => {
     const rows: TreeRow[] = [];
     if (matchingFaves.length > 0) {
@@ -1018,7 +1018,7 @@ export default function App() {
     ]
   );
 
-  // Raccourcis clavier globaux + navigation dans l'arbre des filtres
+  // Global keyboard shortcuts + filter tree navigation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isApplying) return;
@@ -1036,7 +1036,7 @@ export default function App() {
           (target && filterTreeRef.current?.contains(target))
       );
 
-      // Flèches haut/bas/gauche/droite & Enter sur l'arbre (lorsque survolé, focus, ou depuis la recherche)
+      // Up/down/left/right arrows & Enter on the tree (when hovered, focused, or from search)
       if (
         (isTreeFocused || isSearchFocused) &&
         (e.key === 'ArrowDown' ||
