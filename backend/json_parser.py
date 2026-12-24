@@ -157,6 +157,9 @@ def parse_gmic_studio_json(json_path: Path, thumb_dir: Path) -> list[dict[str, A
                     "randomizable": is_randomizable,
                     "responsivity": int(p.get("responsivity", 1)),
                 }
+                raw_prop = str(p.get("propagation", "") or "").strip()
+                if raw_prop in ("+", "-", "*"):
+                    param["propagation"] = raw_prop
 
                 # Unified support for "value" (current format) with fallback to "default"
                 raw_val = p.get("value", p.get("default"))

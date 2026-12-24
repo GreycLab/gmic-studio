@@ -168,6 +168,27 @@ export const ParamPanel: React.FC<Props> = ({
     (w) => w.kind === 'param' && w.randomizable
   );
 
+  const uiVisibilities: Record<number, number> = {};
+  filter.widgets.forEach((w, i) => {
+    if (w.kind === 'ui') {
+      uiVisibilities[i] = w.visibility ?? 2;
+    }
+  });
+  filter.widgets.forEach((w, i) => {
+    if (w.kind !== 'param' || !w.propagation) return;
+    const pVis = visibilities[w.index] ?? w.visibility;
+    if (w.propagation === '-' || w.propagation === '*') {
+      for (let j = i - 1; j >= 0 && filter.widgets[j].kind === 'ui'; j--) {
+        uiVisibilities[j] = pVis;
+      }
+    }
+    if (w.propagation === '+' || w.propagation === '*') {
+      for (let j = i + 1; j < filter.widgets.length && filter.widgets[j].kind === 'ui'; j++) {
+        uiVisibilities[j] = pVis;
+      }
+    }
+  });
+
   const handleCopyLink = async () => {
     try {
       await navigator.clipboard.writeText(window.location.href);
@@ -275,29 +296,35 @@ export const ParamPanel: React.FC<Props> = ({
         {filter.widgets.map((w, i) => {
           if (w.kind === 'ui') {
             const uiKey = `${filter.id}-ui-${i}`;
+            const uiVis = uiVisibilities[i] ?? w.visibility ?? 2;
+            if (uiVis === 0) return null;
+            const uiDisabledClass = uiVis === 1 ? 'opacity-45 pointer-events-none' : '';
             if (w.type === 'separator') {
-              return w.visibility === 0 ? null : (
-                <hr key={uiKey} className="border-zinc-200 dark:border-zinc-800 neutral:border-neutral-700 my-2" />
+              return (
+                <hr
+                  key={uiKey}
+                  className={`border-zinc-200 dark:border-zinc-800 neutral:border-neutral-700 my-2 ${uiDisabledClass}`}
+                />
               );
             }
             if (w.type === 'link') {
-              return w.visibility === 0 || !isSafeExternalUrl(w.href) ? null : (
+              return !isSafeExternalUrl(w.href) ? null : (
                 <a
                   key={uiKey}
                   href={w.href}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="block text-sky-600 dark:text-blue-400 neutral:text-sky-300 hover:underline"
+                  className={`block text-sky-600 dark:text-blue-400 neutral:text-sky-300 hover:underline ${uiDisabledClass}`}
                 >
                   {w.name}
                 </a>
               );
             }
             if (w.type === 'note') {
-              return w.visibility === 0 ? null : (
+              return (
                 <div
                   key={uiKey}
-                  className="text-zinc-700 dark:text-zinc-300 neutral:text-neutral-100 leading-relaxed whitespace-pre-line [&_a]:text-sky-600 dark:[&_a]:text-blue-400 neutral:[&_a]:text-sky-300 [&_a]:underline"
+                  className={`text-zinc-700 dark:text-zinc-300 neutral:text-neutral-100 leading-relaxed whitespace-pre-line [&_a]:text-sky-600 dark:[&_a]:text-blue-400 neutral:[&_a]:text-sky-300 [&_a]:underline ${uiDisabledClass}`}
                   dangerouslySetInnerHTML={{ __html: sanitizeNoteHtml(w.html || '') }}
                 />
               );

@@ -1945,19 +1945,42 @@ export default function App() {
                         {l.width}×{l.height} {idx === 0 ? '(Top)' : ''}
                       </div>
                     </div>
-                    <button onClick={() => moveLayer(idx, -1)} className="p-1 hover:text-sky-600 dark:hover:text-blue-400 neutral:hover:text-sky-300">
-                      <ArrowUp size={12} />
-                    </button>
-                    <button onClick={() => moveLayer(idx, 1)} className="p-1 hover:text-sky-600 dark:hover:text-blue-400 neutral:hover:text-sky-300">
-                      <ArrowDown size={12} />
-                    </button>
-                    <button
-                      onClick={() => handleRemoveLayer(idx)}
-                      title="Remove layer"
-                      className="p-1 hover:text-red-500"
-                    >
-                      <Trash2 size={12} />
-                    </button>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => moveLayer(idx, -1)}
+                        title="Move layer up"
+                        className="p-1 hover:text-sky-600 dark:hover:text-blue-400 neutral:hover:text-sky-300"
+                      >
+                        <ArrowUp size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => moveLayer(idx, 1)}
+                        title="Move layer down"
+                        className="p-1 hover:text-sky-600 dark:hover:text-blue-400 neutral:hover:text-sky-300"
+                      >
+                        <ArrowDown size={12} />
+                      </button>
+                      <a
+                        href={l.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={`Open "${l.name}" in a new tab`}
+                        aria-label={`Download ${l.name}`}
+                        className="p-1 hover:text-sky-600 dark:hover:text-blue-400 neutral:hover:text-sky-300"
+                      >
+                        <Download size={12} />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveLayer(idx)}
+                        title="Remove layer"
+                        className="p-1 hover:text-red-500"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
                   </div>
                 ))
               )}

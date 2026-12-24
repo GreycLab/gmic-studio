@@ -19,6 +19,7 @@ export interface ParamSchema {
   type: 'int' | 'float' | 'bool' | 'choice' | 'rgb' | 'rgba' | 'point' | 'text' | 'button' | 'value' | 'folder' | 'file' | 'file_in' | 'file_out';
   name: string;
   visibility: number;
+  propagation?: '+' | '-' | '*';
   randomizable: boolean;
   responsivity: number;
   default: any;

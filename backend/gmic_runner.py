@@ -138,6 +138,8 @@ def parse_status_string(
         if i + 1 < n and s[i] == "_" and s[i + 1] in ("0", "1", "2"):
             vis = int(s[i + 1])
             i += 2
+            if i < n and s[i] in ("+", "-", "*"):
+                i += 1
         blocks.append((val_str, vis))
 
     if len(blocks) != len(param_schemas):
