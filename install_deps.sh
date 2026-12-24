@@ -13,7 +13,7 @@ if [ ! -f "backend/requirements.txt" ] || [ ! -f "frontend/package.json" ]; then
   exit 1
 fi
 
-# Détermine l'utilisateur propriétaire du dossier projet (pour ne pas laisser root propriétaire de .venv / node_modules)
+# Determine the project directory owner (to avoid leaving .venv / node_modules owned by root)
 PROJECT_UID="$(stat -c '%u' .)"
 PROJECT_GID="$(stat -c '%g' .)"
 PROJECT_USER="$(stat -c '%U' .)"
@@ -45,7 +45,7 @@ apt-get install -y \
   nodejs \
   npm
 
-# Vérifie que Node.js >= 18 (requis pour Vite 6)
+# Ensure Node.js >= 18 (required by Vite 6)
 NODE_MAJOR=0
 if command -v node >/dev/null 2>&1; then
   NODE_MAJOR="$(node -v | sed -E 's/^v([0-9]+).*/\1/' || echo 0)"
