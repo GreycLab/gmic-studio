@@ -624,6 +624,7 @@ export default function App() {
           }
         } finally {
           if (abortRef.current === ctrl) {
+            abortRef.current = null;
             setIsPreviewLoading(false);
           }
         }

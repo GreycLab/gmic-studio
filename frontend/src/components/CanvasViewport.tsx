@@ -227,13 +227,46 @@ export const CanvasViewport: React.FC<Props> = ({
     srcH = activeInputLayer.height;
   }
 
-  const pad = 16;
-  const fitScale = Math.min((stageSize.w - pad) / srcW, (stageSize.h - pad) / srcH);
-  const frameW = Math.max(1, Math.round(srcW * fitScale));
-  const frameH = Math.max(1, Math.round(srcH * fitScale));
+  const isSplitterActive = Boolean(activeInputLayer && outputUrl && previewType !== 'Full');
+  const isHorizontalDuplicate =
+    previewType === 'DuplicateLeft' ||
+    previewType === 'DuplicateRight' ||
+    previewType === 'DuplicateVertical';
+  const isVerticalDuplicate =
+    previewType === 'DuplicateTop' ||
+    previewType === 'DuplicateBottom' ||
+    previewType === 'DuplicateHorizontal';
+  const isDuplicateActive = Boolean(
+    isSplitterActive && !showUnfilteredOverlay && (isHorizontalDuplicate || isVerticalDuplicate)
+  );
 
-  const visScaleX = frameW / visW;
-  const visScaleY = frameH / visH;
+  const pad = 16;
+  const availW = Math.max(1, stageSize.w - pad);
+  const availH = Math.max(1, stageSize.h - pad);
+  const fitScale = Math.min(availW / srcW, availH / srcH);
+  const imgW = Math.max(1, Math.round(srcW * fitScale));
+  const imgH = Math.max(1, Math.round(srcH * fitScale));
+  const frameW =
+    isDuplicateActive && isHorizontalDuplicate
+      ? Math.max(imgW, Math.min(Math.floor(availW), 2 * imgW))
+      : imgW;
+  const frameH =
+    isDuplicateActive && isVerticalDuplicate
+      ? Math.max(imgH, Math.min(Math.floor(availH), 2 * imgH))
+      : imgH;
+
+  const visScaleX = imgW / visW;
+  const visScaleY = imgH / visH;
+
+  const minXPx = isDuplicateActive && isHorizontalDuplicate ? frameW - imgW : 0;
+  const maxXPx = isDuplicateActive && isHorizontalDuplicate ? imgW : frameW;
+  const minYPx = isDuplicateActive && isVerticalDuplicate ? frameH - imgH : 0;
+  const maxYPx = isDuplicateActive && isVerticalDuplicate ? imgH : frameH;
+
+  const xPx = clamp(xPreviewSplit * frameW, minXPx, maxXPx);
+  const yPx = clamp(yPreviewSplit * frameH, minYPx, maxYPx);
+  const xPct = (xPx / frameW) * 100;
+  const yPct = (yPx / frameH) * 100;
 
 
   // Detect whether the currently displayed outputUrl was rendered at a different serverScale
@@ -384,10 +417,12 @@ export const CanvasViewport: React.FC<Props> = ({
     if (splitterDragMode !== 'none' && frameRef.current) {
       const rect = frameRef.current.getBoundingClientRect();
       if (splitterDragMode === 'X' || splitterDragMode === 'XY') {
-        setXPreviewSplit(clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1));
+        const rawPx = clamp(e.clientX - rect.left, minXPx, maxXPx);
+        setXPreviewSplit(rawPx / Math.max(1, frameW));
       }
       if (splitterDragMode === 'Y' || splitterDragMode === 'XY') {
-        setYPreviewSplit(clamp((e.clientY - rect.top) / Math.max(1, rect.height), 0, 1));
+        const rawPx = clamp(e.clientY - rect.top, minYPx, maxYPx);
+        setYPreviewSplit(rawPx / Math.max(1, frameH));
       }
       return;
     }
@@ -514,18 +549,18 @@ export const CanvasViewport: React.FC<Props> = ({
         const cyInR = clamp((cyFull - ry0) / rSpanY, 0, 1);
         const rLeft = clamp(cxInR - 0.5 / ratio, 0, 1 - 1 / ratio);
         const rTop = clamp(cyInR - 0.5 / ratio, 0, 1 - 1 / ratio);
-        transform = `translate(${-rLeft * frameW * ratio}px, ${-rTop * frameH * ratio}px) scale(${ratio})`;
+        transform = `translate(${-rLeft * imgW * ratio}px, ${-rTop * imgH * ratio}px) scale(${ratio})`;
       } else {
-        const tx = frameW * (1 - ratio) * 0.5;
-        const ty = frameH * (1 - ratio) * 0.5;
+        const tx = imgW * (1 - ratio) * 0.5;
+        const ty = imgH * (1 - ratio) * 0.5;
         transform = `translate(${tx}px, ${ty}px) scale(${ratio})`;
       }
       return (
         <div className="w-full h-full overflow-hidden pointer-events-none">
           <div
             style={{
-              width: `${frameW}px`,
-              height: `${frameH}px`,
+              width: `${imgW}px`,
+              height: `${imgH}px`,
               transformOrigin: '0 0',
               transform,
             }}
@@ -541,10 +576,10 @@ export const CanvasViewport: React.FC<Props> = ({
       <div className="w-full h-full overflow-hidden pointer-events-none">
         <div
           style={{
-            width: `${frameW}px`,
-            height: `${frameH}px`,
+            width: `${imgW}px`,
+            height: `${imgH}px`,
             transformOrigin: '0 0',
-            transform: `translate(${-subLeft * frameW * mag}px, ${-subTop * frameH * mag}px) scale(${mag})`,
+            transform: `translate(${-subLeft * imgW * mag}px, ${-subTop * imgH * mag}px) scale(${mag})`,
           }}
         >
           {content}
@@ -584,7 +619,7 @@ export const CanvasViewport: React.FC<Props> = ({
         const rTop = Math.round(y0 * origH);
         const rW = Math.max(1, Math.round((x1 - x0) * origW));
         const rH = Math.max(1, Math.round((y1 - y0) * origH));
-        return wrapMagnified(renderCroppedOriginal(rLeft, rTop, frameW / rW, frameH / rH));
+        return wrapMagnified(renderCroppedOriginal(rLeft, rTop, imgW / rW, imgH / rH));
       }
       return wrapMagnified(
         <img
@@ -597,7 +632,7 @@ export const CanvasViewport: React.FC<Props> = ({
 
     if (geom.isCropped && !isShowingFullResult) {
       return wrapMagnified(
-        renderCroppedOriginal(committedLeft, committedTop, frameW / cropW, frameH / cropH)
+        renderCroppedOriginal(committedLeft, committedTop, imgW / cropW, imgH / cropH)
       );
     }
     return wrapMagnified(
@@ -643,12 +678,6 @@ export const CanvasViewport: React.FC<Props> = ({
       />
     );
   };
-
-  const isSplitterActive = Boolean(activeInputLayer && outputUrl && previewType !== 'Full');
-  const xPx = xPreviewSplit * frameW;
-  const yPx = yPreviewSplit * frameH;
-  const xPct = xPreviewSplit * 100;
-  const yPct = yPreviewSplit * 100;
 
   const hasHorizontalSplit =
     isSplitterActive &&
@@ -715,9 +744,13 @@ export const CanvasViewport: React.FC<Props> = ({
       case 'DuplicateTop':
         return (
           <>
-            <div className="absolute inset-0">{renderOriginalFullOrCrop()}</div>
-            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(${yPct}% 0 0 0)` }}>
-              <div className="w-full h-full" style={{ transform: `translateY(${yPx}px)` }}>
+            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(0 0 ${frameH - yPx}px 0)` }}>
+              <div style={{ width: `${imgW}px`, height: `${imgH}px` }}>
+                {renderOriginalFullOrCrop()}
+              </div>
+            </div>
+            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(${yPx}px 0 0 0)` }}>
+              <div style={{ width: `${imgW}px`, height: `${imgH}px`, transform: `translateY(${yPx}px)` }}>
                 {renderResultImg()}
               </div>
             </div>
@@ -726,10 +759,14 @@ export const CanvasViewport: React.FC<Props> = ({
       case 'DuplicateBottom':
         return (
           <>
-            <div className="absolute inset-0">{renderOriginalFullOrCrop()}</div>
-            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(0 0 ${100 - yPct}% 0)` }}>
-              <div className="w-full h-full" style={{ transform: `translateY(${yPx - frameH}px)` }}>
+            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(0 0 ${frameH - yPx}px 0)` }}>
+              <div style={{ width: `${imgW}px`, height: `${imgH}px`, transform: `translateY(${yPx - imgH}px)` }}>
                 {renderResultImg()}
+              </div>
+            </div>
+            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(${yPx}px 0 0 0)` }}>
+              <div style={{ width: `${imgW}px`, height: `${imgH}px`, transform: `translateY(${frameH - imgH}px)` }}>
+                {renderOriginalFullOrCrop()}
               </div>
             </div>
           </>
@@ -737,9 +774,13 @@ export const CanvasViewport: React.FC<Props> = ({
       case 'DuplicateLeft':
         return (
           <>
-            <div className="absolute inset-0">{renderOriginalFullOrCrop()}</div>
-            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(0 0 0 ${xPct}%)` }}>
-              <div className="w-full h-full" style={{ transform: `translateX(${xPx}px)` }}>
+            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(0 ${frameW - xPx}px 0 0)` }}>
+              <div style={{ width: `${imgW}px`, height: `${imgH}px` }}>
+                {renderOriginalFullOrCrop()}
+              </div>
+            </div>
+            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(0 0 0 ${xPx}px)` }}>
+              <div style={{ width: `${imgW}px`, height: `${imgH}px`, transform: `translateX(${xPx}px)` }}>
                 {renderResultImg()}
               </div>
             </div>
@@ -748,10 +789,14 @@ export const CanvasViewport: React.FC<Props> = ({
       case 'DuplicateRight':
         return (
           <>
-            <div className="absolute inset-0">{renderOriginalFullOrCrop()}</div>
-            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(0 ${100 - xPct}% 0 0)` }}>
-              <div className="w-full h-full" style={{ transform: `translateX(${xPx - frameW}px)` }}>
+            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(0 ${frameW - xPx}px 0 0)` }}>
+              <div style={{ width: `${imgW}px`, height: `${imgH}px`, transform: `translateX(${xPx - imgW}px)` }}>
                 {renderResultImg()}
+              </div>
+            </div>
+            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(0 0 0 ${xPx}px)` }}>
+              <div style={{ width: `${imgW}px`, height: `${imgH}px`, transform: `translateX(${frameW - imgW}px)` }}>
+                {renderOriginalFullOrCrop()}
               </div>
             </div>
           </>
@@ -759,13 +804,13 @@ export const CanvasViewport: React.FC<Props> = ({
       case 'DuplicateHorizontal':
         return (
           <>
-            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(0 0 ${100 - yPct}% 0)` }}>
-              <div className="w-full h-full" style={{ transform: `translateY(${(yPx - frameH) / 2}px)` }}>
+            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(0 0 ${frameH - yPx}px 0)` }}>
+              <div style={{ width: `${imgW}px`, height: `${imgH}px`, transform: `translateY(${(yPx - imgH) / 2}px)` }}>
                 {renderOriginalFullOrCrop()}
               </div>
             </div>
-            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(${yPct}% 0 0 0)` }}>
-              <div className="w-full h-full" style={{ transform: `translateY(${yPx / 2}px)` }}>
+            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(${yPx}px 0 0 0)` }}>
+              <div style={{ width: `${imgW}px`, height: `${imgH}px`, transform: `translateY(${(yPx + frameH - imgH) / 2}px)` }}>
                 {renderResultImg()}
               </div>
             </div>
@@ -774,13 +819,13 @@ export const CanvasViewport: React.FC<Props> = ({
       case 'DuplicateVertical':
         return (
           <>
-            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(0 ${100 - xPct}% 0 0)` }}>
-              <div className="w-full h-full" style={{ transform: `translateX(${(xPx - frameW) / 2}px)` }}>
+            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(0 ${frameW - xPx}px 0 0)` }}>
+              <div style={{ width: `${imgW}px`, height: `${imgH}px`, transform: `translateX(${(xPx - imgW) / 2}px)` }}>
                 {renderOriginalFullOrCrop()}
               </div>
             </div>
-            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(0 0 0 ${xPct}%)` }}>
-              <div className="w-full h-full" style={{ transform: `translateX(${xPx / 2}px)` }}>
+            <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(0 0 0 ${xPx}px)` }}>
+              <div style={{ width: `${imgW}px`, height: `${imgH}px`, transform: `translateX(${(xPx + frameW - imgW) / 2}px)` }}>
                 {renderResultImg()}
               </div>
             </div>
@@ -1278,7 +1323,7 @@ export const CanvasViewport: React.FC<Props> = ({
 
                 const visualRadiusPx =
                   rawRadius < 0
-                    ? Math.max(6, (Math.abs(rawRadius) / 100) * Math.max(frameW, frameH))
+                    ? Math.max(6, (Math.abs(rawRadius) / 100) * Math.max(imgW, imgH))
                     : rawRadius === 0
                     ? 8
                     : Math.max(6, rawRadius);
