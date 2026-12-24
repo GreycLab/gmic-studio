@@ -1,6 +1,6 @@
 # G'MIC Studio
 
-**G'MIC Studio** is a web application for applying [G'MIC](https://gmic.eu/) (*GREYC's Magic for Image Computing*) image processing filters directly from a web browser. Built as a successor to *G'MIC Online*, it provides an interactive, responsive studio interface powered by a FastAPI backend and a React/TypeScript frontend.
+**G'MIC Studio** is a web application for applying [G'MIC](https://gmic.eu/) (*GREYC's Magic for Image Computing*) image processing filters directly from a web browser. Built as a successor to [*G'MIC Online*](https://gmicol.greyc.fr), it provides an interactive, responsive studio interface powered by a FastAPI backend and a React/TypeScript frontend.
 
 [![Screenshot](data/gmic_studio_screenshot.jpg)](data/gmic_studio_screenshot.jpg)
 
