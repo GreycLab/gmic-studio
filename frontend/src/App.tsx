@@ -24,6 +24,8 @@ import {
   buildFilterQuery,
   decodeFilterParams,
   encodeFilterParams,
+  encodeSampleId,
+  encodeSampleParam,
   parseFilterQuery,
   slugifyCategory,
 } from './urlParams';
@@ -116,6 +118,14 @@ export default function App() {
   const [sessionId, setSessionId] = useState<string>('');
   const [categories, setCategories] = useState<FilterCategory[]>([]);
   const [defaultImages, setDefaultImages] = useState<DefaultImage[]>([]);
+  const [defaultImagesLoaded, setDefaultImagesLoaded] = useState<boolean>(false);
+  const [initialSamplesPending, setInitialSamplesPending] = useState<boolean>(
+    () => parseFilterQuery(window.location.search).sampleTokens.length > 0
+  );
+  const initialSampleTokensRef = useRef<string[]>(
+    parseFilterQuery(window.location.search).sampleTokens
+  );
+  const initialPreviewTriggeredRef = useRef<boolean>(false);
   const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({ [FAVES_CAT_KEY]: true });
   const [search, setSearch] = useState('');
   const [selectedFilter, setSelectedFilter] = useState<GmicFilter | null>(null);
@@ -174,6 +184,10 @@ export default function App() {
 
   const [layers, setLayers] = useState<LayerItem[]>([]);
   const selectedLayers = useMemo(() => layers.filter((l) => l.selected), [layers]);
+  const currentSampleParam = useMemo(
+    () => encodeSampleParam(selectedLayers),
+    [selectedLayers]
+  );
   const selectAllLayersRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -302,7 +316,8 @@ export default function App() {
     fetch('/api/default-images')
       .then((r) => r.json())
       .then((d) => setDefaultImages(d.images || []))
-      .catch(() => setDefaultImages([]));
+      .catch(() => setDefaultImages([]))
+      .finally(() => setDefaultImagesLoaded(true));
 
     fetch('/api/filters')
       .then((r) => r.json())
@@ -397,7 +412,85 @@ export default function App() {
   }, [search, selectedFilter, activeFaveId]);
 
   useEffect(() => {
-    if (!selectedFilter) return;
+    if (!sessionId || !defaultImagesLoaded) return;
+    const tokens = initialSampleTokensRef.current;
+    if (tokens.length === 0) {
+      setInitialSamplesPending(false);
+      return;
+    }
+    initialSampleTokensRef.current = [];
+
+    const matchedFilenames: string[] = [];
+    for (const tok of tokens) {
+      const match = defaultImages.find((img) => {
+        const shortId = encodeSampleId(img.id);
+        if (img.id === tok || shortId === tok) return true;
+        if (/^\d+$/.test(tok) && /^\d+$/.test(shortId)) {
+          return Number(shortId) === Number(tok);
+        }
+        return false;
+      });
+      if (match) matchedFilenames.push(match.id);
+    }
+
+    if (matchedFilenames.length === 0) {
+      setInitialSamplesPending(false);
+      return;
+    }
+
+    let cancelled = false;
+    let committed = false;
+    (async () => {
+      try {
+        const addedAll: LayerItem[] = [];
+        for (const filename of matchedFilenames) {
+          const res = await fetch(
+            `/api/use-default-image/${sessionId}/${encodeURIComponent(filename)}`,
+            { method: 'POST' }
+          );
+          if (!res.ok) continue;
+          const data = await res.json();
+          const added: LayerItem[] = (data.layers || []).map(
+            (l: Omit<LayerItem, 'selected'>) => ({
+              ...l,
+              selected: true,
+              sampleId: filename,
+            })
+          );
+          addedAll.push(...added);
+        }
+        if (!cancelled && addedAll.length > 0) {
+          committed = true;
+          addLog('info', `Loaded sample image(s) from URL: ${matchedFilenames.join(', ')}`);
+          setLayers((prev) => [...prev, ...addedAll]);
+        }
+      } finally {
+        if (!cancelled) {
+          setInitialSamplesPending(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (!committed) {
+        initialSampleTokensRef.current = tokens;
+      }
+    };
+  }, [sessionId, defaultImagesLoaded, defaultImages, addLog]);
+
+  useEffect(() => {
+    if (!selectedFilter) {
+      if (initialSamplesPending) return;
+      const url = new URL(window.location.href);
+      if (currentSampleParam) {
+        url.searchParams.set('sample', currentSampleParam);
+      } else {
+        url.searchParams.delete('sample');
+      }
+      window.history.replaceState(null, '', url.toString());
+      return;
+    }
     let cancelled = false;
     const timer = window.setTimeout(() => {
       encodeFilterParams(selectedFilter, paramValues).then((encoded) => {
@@ -410,6 +503,13 @@ export default function App() {
         } else {
           url.searchParams.delete('p');
         }
+        if (!initialSamplesPending) {
+          if (currentSampleParam) {
+            url.searchParams.set('sample', currentSampleParam);
+          } else {
+            url.searchParams.delete('sample');
+          }
+        }
         window.history.replaceState(null, '', url.toString());
       });
     }, 200);
@@ -417,7 +517,7 @@ export default function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [selectedFilter, paramValues]);
+  }, [selectedFilter, paramValues, currentSampleParam, initialSamplesPending]);
 
   const updateFilterUrl = (
     slug: string | null,
@@ -649,8 +749,19 @@ export default function App() {
     });
   }, [selectedFilter, previewOutputs.length, triggerPreview, paramValues, selectedLayers, cropCenter]);
 
+  useEffect(() => {
+    if (initialPreviewTriggeredRef.current) return;
+    if (!sessionId || !selectedFilter || selectedLayers.length === 0) return;
+    initialPreviewTriggeredRef.current = true;
+    if (selectedFilter.hasPreview) {
+      previewNeedsRefreshRef.current = true;
+      triggerPreview(selectedFilter, paramValues, selectedLayers, cropCenter, null, true);
+    }
+  }, [sessionId, selectedFilter, selectedLayers, paramValues, cropCenter, triggerPreview]);
+
   const initFilterParams = useCallback(
     (f: GmicFilter) => {
+      initialPreviewTriggeredRef.current = true;
       filterSelectionSeqRef.current += 1;
       const vals: Record<number, any> = {};
       const vis: Record<number, number> = {};
@@ -722,6 +833,7 @@ export default function App() {
 
   const selectFave = useCallback(
     async (fave: FaveEntry, baseFilter: GmicFilter) => {
+      initialPreviewTriggeredRef.current = true;
       const seq = ++filterSelectionSeqRef.current;
       const { encodedParams } = parseFilterQuery(fave.query);
       const vals = await decodeFilterParams(baseFilter, encodedParams);
@@ -1245,6 +1357,7 @@ export default function App() {
       'info',
       `Uploaded ${added.length} layer(s): ${added.map((l) => `${l.name} (${l.width}×${l.height})`).join(', ')}`
     );
+    initialPreviewTriggeredRef.current = true;
     const nextLayers = [...layers, ...added];
     const nextSelected = nextLayers.filter((l) => l.selected);
     setLayers(nextLayers);
@@ -1276,11 +1389,12 @@ export default function App() {
         }
         const data = await res.json();
         const added: LayerItem[] = (data.layers || []).map(
-          (l: Omit<LayerItem, 'selected'>) => ({ ...l, selected: true })
+          (l: Omit<LayerItem, 'selected'>) => ({ ...l, selected: true, sampleId: filename })
         );
         addedAll.push(...added);
       }
       if (addedAll.length > 0) {
+        initialPreviewTriggeredRef.current = true;
         addLog('info', `Loaded ${addedAll.length} sample image(s): ${filenames.join(', ')}`);
         const nextLayers = [...layers, ...addedAll];
         const nextSelected = nextLayers.filter((l) => l.selected);

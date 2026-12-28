@@ -73,6 +73,7 @@ export interface LayerItem {
   height: number;
   url: string;
   selected: boolean;
+  sampleId?: string;
 }
 
 export interface DefaultImage {

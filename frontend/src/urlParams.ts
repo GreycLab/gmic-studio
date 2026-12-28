@@ -1,4 +1,4 @@
-import { GmicFilter, ParamSchema } from './types';
+import { GmicFilter, LayerItem, ParamSchema } from './types';
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -203,16 +203,32 @@ export function slugifyCategory(value: string): string {
     .toLowerCase();
 }
 
+export function encodeSampleId(sampleId: string): string {
+  return sampleId.replace(/^default_image_/, '').replace(/\.png$/i, '');
+}
+
+export function encodeSampleParam(layers: Pick<LayerItem, 'sampleId'>[]): string | null {
+  if (layers.length === 0) return null;
+  if (!layers.every((l) => Boolean(l.sampleId))) return null;
+  return layers.map((l) => encodeSampleId(l.sampleId!)).join(',');
+}
+
 export function parseFilterQuery(query: string): {
   filterSlug: string;
   encodedParams: string | null;
   categorySlug: string;
+  sampleTokens: string[];
 } {
   const clean = query.startsWith('?') ? query.slice(1) : query;
   const params = new URLSearchParams(clean);
+  const rawSample = (params.get('sample') || '').trim();
+  const sampleTokens = rawSample
+    ? rawSample.split(',').map((s) => s.trim()).filter(Boolean)
+    : [];
   return {
     filterSlug: (params.get('filter') || '').trim(),
     encodedParams: params.get('p'),
     categorySlug: (params.get('category') || params.get('cat') || '').trim(),
+    sampleTokens,
   };
 }
