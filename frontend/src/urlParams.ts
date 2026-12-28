@@ -196,7 +196,32 @@ export async function buildFilterQuery(
   return `?${params.toString()}`;
 }
 
+const EXTRA_LATIN_MAP: Record<string, string> = {
+  æ: 'ae', Æ: 'AE',
+  œ: 'oe', Œ: 'OE',
+  ø: 'o',  Ø: 'O',
+  ł: 'l',  Ł: 'L',
+  đ: 'd',  Đ: 'D',
+  ð: 'd',  Ð: 'D',
+  þ: 'th', Þ: 'TH',
+  ß: 'ss',
+};
+
+function toAscii(value: string): string {
+  return value
+    .replace(/[æÆœŒøØłŁđĐðÐþÞß]/g, (ch) => EXTRA_LATIN_MAP[ch] ?? ch)
+    .normalize('NFKD')
+    .replace(/\p{M}+/gu, '');
+}
+
 export function slugifyCategory(value: string): string {
+  return toAscii(value)
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .toLowerCase();
+}
+
+export function legacySlugify(value: string): string {
   return value
     .replace(/[^a-zA-Z0-9_-]+/g, '_')
     .replace(/^_+|_+$/g, '')

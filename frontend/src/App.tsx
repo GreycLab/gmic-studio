@@ -26,6 +26,7 @@ import {
   encodeFilterParams,
   encodeSampleId,
   encodeSampleParam,
+  legacySlugify,
   parseFilterQuery,
   slugifyCategory,
 } from './urlParams';
@@ -266,6 +267,12 @@ export default function App() {
   const filtersBySlug = useMemo(() => {
     const map = new Map<string, GmicFilter>();
     categories.forEach((c) => c.filters.forEach((f) => map.set(f.slug.toLowerCase(), f)));
+    categories.forEach((c) =>
+      c.filters.forEach((f) => {
+        const legacy = `${legacySlugify(f.category)}/${legacySlugify(f.name)}`;
+        if (!map.has(legacy)) map.set(legacy, f);
+      })
+    );
     return map;
   }, [categories]);
 
@@ -335,7 +342,10 @@ export default function App() {
           const match =
             allFilters.find((f) => f.slug.toLowerCase() === target) ||
             allFilters.find((f) => f.id.toLowerCase() === target) ||
-            allFilters.find((f) => f.command.toLowerCase() === target);
+            allFilters.find((f) => f.command.toLowerCase() === target) ||
+            allFilters.find(
+              (f) => `${legacySlugify(f.category)}/${legacySlugify(f.name)}` === target
+            );
           if (match) {
             const vals = await decodeFilterParams(match, encodedParams);
             const vis: Record<number, number> = {};
@@ -357,6 +367,7 @@ export default function App() {
           const catMatch = cats.find(
             (c) =>
               slugifyCategory(c.name) === catTarget ||
+              legacySlugify(c.name) === catTarget ||
               c.name.toLowerCase() === catTarget ||
               c.filters.some((f) => f.slug.split('/')[0].toLowerCase() === catTarget)
           );

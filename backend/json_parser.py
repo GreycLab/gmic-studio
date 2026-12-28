@@ -1,5 +1,6 @@
 import json
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -33,8 +34,21 @@ def pango_to_html(text: str) -> str:
     )
     return text.lstrip("\n")
 
+_EXTRA_LATIN_TRANS = str.maketrans({
+    "æ": "ae", "Æ": "AE",
+    "œ": "oe", "Œ": "OE",
+    "ø": "o",  "Ø": "O",
+    "ł": "l",  "Ł": "L",
+    "đ": "d",  "Đ": "D",
+    "ð": "d",  "Ð": "D",
+    "þ": "th", "Þ": "TH",
+    "ß": "ss",
+})
+
 def slugify(value: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9_-]+", "_", value).strip("_").lower()
+    normalized = unicodedata.normalize("NFKD", value.translate(_EXTRA_LATIN_TRANS))
+    ascii_text = "".join(ch for ch in normalized if not unicodedata.combining(ch))
+    return re.sub(r"[^a-zA-Z0-9_-]+", "_", ascii_text).strip("_").lower()
 
 def resolve_thumbnail(thumb_dir: Path, idx: int, command: str, name: str, explicit: str | None = None) -> str | None:
     if not thumb_dir.exists():
