@@ -646,6 +646,11 @@ export default function App() {
         return;
       }
       if (debounceRef.current) window.clearTimeout(debounceRef.current);
+      if (!immediate && abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+        setIsPreviewLoading(false);
+      }
 
       const maxDimToUse = maxDimOverride ?? previewMaxDim;
       const zoomToUse = zoomOverride ?? previewZoom;

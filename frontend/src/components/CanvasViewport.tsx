@@ -1286,7 +1286,7 @@ export const CanvasViewport: React.FC<Props> = ({
               }
             }}
             onPointerDown={handleFramePointerDown}
-            className={`relative shadow-2xl border border-zinc-300 dark:border-zinc-800 neutral:border-neutral-700 bg-[repeating-conic-gradient(#d4d4d8_0%_25%,#f4f4f5_0%_50%)] dark:bg-[repeating-conic-gradient(#1f1f23_0%_25%,#27272a_0%_50%)] neutral:bg-[repeating-conic-gradient(#4a4a4a_0%_25%,#5c5c5c_0%_50%)] [background-size:16px_16px] ${frameCursorClass}`}
+            className={`relative isolate shadow-2xl border border-zinc-300 dark:border-zinc-800 neutral:border-neutral-700 bg-[repeating-conic-gradient(#d4d4d8_0%_25%,#f4f4f5_0%_50%)] dark:bg-[repeating-conic-gradient(#1f1f23_0%_25%,#27272a_0%_50%)] neutral:bg-[repeating-conic-gradient(#4a4a4a_0%_25%,#5c5c5c_0%_50%)] [background-size:16px_16px] ${frameCursorClass}`}
           >
             {isDisplayingLiveOriginal && renderCroppedOriginal(activeLeft, activeTop, visScaleX, visScaleY)}
 
@@ -1310,7 +1310,7 @@ export const CanvasViewport: React.FC<Props> = ({
             {!showUnfilteredOverlay && renderSplitterOverlay()}
 
             {!showUnfilteredOverlay &&
-              points.map(({ schema, value, visibility }) => {
+              points.map(({ schema, value, visibility }, pointIdx) => {
                 if (!value.enabled) return null;
                 const [r, g, b] = schema.color || [255, 255, 255];
                 const baseAlpha = schema.alpha ?? 255;
@@ -1353,11 +1353,16 @@ export const CanvasViewport: React.FC<Props> = ({
                       height: `${outerRadius * 2}px`,
                       marginLeft: `${-outerRadius}px`,
                       marginTop: `${-outerRadius}px`,
+                      zIndex:
+                        20 +
+                        (isDragging ? 2000 : 0) +
+                        (visibility === 2 ? 1000 : 0) +
+                        (points.length - pointIdx),
                       background: isVisible
                         ? `radial-gradient(circle closest-side, rgba(0, 0, 0, 0) ${Math.max(0, visualRadiusPx - 0.5)}px, rgba(0, 0, 0, 1) ${visualRadiusPx}px, rgba(0, 0, 0, 0) ${outerRadius}px)`
                         : 'none',
                     }}
-                    className={`absolute rounded-full flex items-center justify-center pointer-events-none z-20 ${
+                    className={`absolute rounded-full flex items-center justify-center pointer-events-none ${
                       disabled ? 'opacity-40' : ''
                     }`}
                   >
