@@ -303,7 +303,7 @@ export const ParamPanel: React.FC<Props> = ({
               return (
                 <hr
                   key={uiKey}
-                  className={`border-zinc-200 dark:border-zinc-800 neutral:border-neutral-700 my-2 ${uiDisabledClass}`}
+                  className={`h-0 border-x-0 border-t border-b border-t-zinc-400/75 border-b-zinc-100 dark:border-t-black/70 dark:border-b-zinc-700/80 neutral:border-t-neutral-800/80 neutral:border-b-neutral-400/50 my-2 ${uiDisabledClass}`}
                 />
               );
             }
