@@ -1,16 +1,20 @@
 import asyncio
+import hashlib
+import hmac
 import io
 import os
 import re
+import secrets
 import shutil
 import time
+import unicodedata
 import uuid
 import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -151,6 +155,7 @@ class ProcessRequest(BaseModel):
     debug: bool = False
     apply_as_new_layer: bool = False
     apply_mode: str = "replace"
+    source_name: str | None = None
 
 class LayerDownloadEntry(BaseModel):
     id: str
@@ -166,11 +171,98 @@ def parse_uuid(value: str, label: str = "ID") -> str:
     except (ValueError, AttributeError, TypeError):
         raise HTTPException(status_code=400, detail=f"Invalid {label}")
 
-def get_session_dir(session_id: str) -> Path:
+SESSION_COOKIE_NAME = "gmic_client_id"
+BIND_SESSION_IP = os.environ.get("GMIC_BIND_SESSION_IP", "0") == "1"
+NO_STORE_HEADERS = {
+    "Cache-Control": "no-store, private",
+    "X-Robots-Tag": "noindex, nofollow",
+}
+
+def _load_or_create_secret() -> bytes:
+    env_secret = os.environ.get("GMIC_SESSION_SECRET", "").strip()
+    if env_secret:
+        return env_secret.encode("utf-8")
+    secret_file = WORK_DIR / ".secret"
+    if secret_file.is_file():
+        raw = secret_file.read_text(encoding="utf-8").strip()
+        if raw:
+            return bytes.fromhex(raw)
+    key = secrets.token_bytes(32)
+    try:
+        fd = os.open(secret_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(key.hex())
+        return key
+    except FileExistsError:
+        raw = secret_file.read_text(encoding="utf-8").strip()
+        return bytes.fromhex(raw) if raw else key
+
+SERVER_SECRET = _load_or_create_secret()
+
+def _sign_client_id(client_id: str) -> str:
+    sig = hmac.new(SERVER_SECRET, client_id.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{client_id}.{sig}"
+
+def _verify_client_cookie(cookie_val: str | None) -> str | None:
+    if not cookie_val or "." not in cookie_val:
+        return None
+    client_id, sig = cookie_val.rsplit(".", 1)
+    if not client_id:
+        return None
+    expected = hmac.new(SERVER_SECRET, client_id.encode("utf-8"), hashlib.sha256).hexdigest()
+    if hmac.compare_digest(sig, expected):
+        return client_id
+    return None
+
+def _get_client_ip(request: Request) -> str:
+    peer = request.client.host if request.client else ""
+    if peer in ("127.0.0.1", "::1"):
+        xff = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if xff:
+            return xff
+        xri = request.headers.get("x-real-ip", "").strip()
+        if xri:
+            return xri
+    return peer
+
+def require_session_dir(session_id: str, request: Request) -> Path:
+    if request.headers.get("sec-fetch-site", "").lower() == "cross-site":
+        raise HTTPException(status_code=403, detail="Cross-site access forbidden")
+    client_id = _verify_client_cookie(request.cookies.get(SESSION_COOKIE_NAME))
+    if not client_id:
+        raise HTTPException(status_code=403, detail="Session access denied")
     safe_id = parse_uuid(session_id, "session_id")
     d = WORK_DIR / safe_id
-    d.mkdir(parents=True, exist_ok=True)
+    owner_file = d / ".owner"
+    if not d.is_dir() or not owner_file.is_file():
+        raise HTTPException(status_code=403, detail="Session not found or expired")
+    expected_owner = owner_file.read_text(encoding="utf-8").strip()
+    if not hmac.compare_digest(client_id, expected_owner):
+        raise HTTPException(status_code=403, detail="Session access denied")
+    if BIND_SESSION_IP:
+        ip_file = d / ".owner_ip"
+        if not ip_file.is_file():
+            raise HTTPException(status_code=403, detail="Session IP mismatch")
+        expected_ip = ip_file.read_text(encoding="utf-8").strip()
+        if not hmac.compare_digest(_get_client_ip(request), expected_ip):
+            raise HTTPException(status_code=403, detail="Session IP mismatch")
     return d
+
+def _sanitize_filename_part(text: str) -> str:
+    norm = unicodedata.normalize("NFKD", text)
+    ascii_txt = "".join(ch for ch in norm if not unicodedata.combining(ch))
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "_", ascii_txt).strip("._-")
+    return cleaned[:80]
+
+def _build_output_stem(source_name: str | None, filter_name: str) -> str:
+    filt_part = _sanitize_filename_part(filter_name) or "filtered"
+    if source_name:
+        src_part = _sanitize_filename_part(Path(source_name).stem)
+        if src_part:
+            if src_part == filt_part or src_part.endswith(f"_{filt_part}"):
+                return src_part[:120]
+            return f"{src_part}_{filt_part}"[:120]
+    return filt_part
 
 @app.get("/api/logo")
 def get_logo():
@@ -233,14 +325,14 @@ def get_default_image(filename: str):
     return FileResponse(path, media_type="image/png")
 
 @app.post("/api/use-default-image/{session_id}/{filename}")
-def use_default_image(session_id: str, filename: str):
+def use_default_image(session_id: str, filename: str, request: Request):
     if not DEFAULT_IMAGE_RE.match(filename):
         raise HTTPException(status_code=404, detail="Sample image not found")
     src = DATA_DIR / filename
     if not src.is_file():
         raise HTTPException(status_code=404, detail="Sample image not found")
 
-    sdir = get_session_dir(session_id)
+    sdir = require_session_dir(session_id, request)
     layers_dir = sdir / "layers"
     layers_dir.mkdir(exist_ok=True)
     existing_count = sum(1 for _ in layers_dir.glob("*.png"))
@@ -255,6 +347,7 @@ def use_default_image(session_id: str, filename: str):
     with Image.open(src) as img:
         w, h = img.size
     shutil.copy2(src, dst)
+    (layers_dir / f"{layer_id}.name").write_text(filename, encoding="utf-8")
 
     return {
         "layers": [{
@@ -267,11 +360,33 @@ def use_default_image(session_id: str, filename: str):
     }
 
 @app.post("/api/session")
-def create_session():
-    return {"session_id": str(uuid.uuid4())}
+def create_session(request: Request, response: Response):
+    session_id = str(uuid.uuid4())
+    existing_client = _verify_client_cookie(request.cookies.get(SESSION_COOKIE_NAME))
+    client_id = existing_client or secrets.token_urlsafe(32)
+
+    sdir = WORK_DIR / session_id
+    sdir.mkdir(parents=True, exist_ok=True)
+    (sdir / ".owner").write_text(client_id, encoding="utf-8")
+    if BIND_SESSION_IP:
+        (sdir / ".owner_ip").write_text(_get_client_ip(request), encoding="utf-8")
+
+    is_https = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    )
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=_sign_client_id(client_id),
+        httponly=True,
+        samesite="strict",
+        secure=is_https,
+        path="/api",
+    )
+    return {"session_id": session_id}
 
 @app.post("/api/upload/{session_id}")
-async def upload_layers(session_id: str, files: list[UploadFile] = File(...)):
+async def upload_layers(session_id: str, request: Request, files: list[UploadFile] = File(...)):
     if not files:
         raise HTTPException(status_code=400, detail="No files provided.")
     if len(files) > MAX_FILES_PER_UPLOAD:
@@ -280,7 +395,7 @@ async def upload_layers(session_id: str, files: list[UploadFile] = File(...)):
             detail=f"Too many files in one upload (max {MAX_FILES_PER_UPLOAD}).",
         )
 
-    sdir = get_session_dir(session_id)
+    sdir = require_session_dir(session_id, request)
     layers_dir = sdir / "layers"
     layers_dir.mkdir(exist_ok=True)
 
@@ -327,6 +442,9 @@ async def upload_layers(session_id: str, files: list[UploadFile] = File(...)):
                         img = img.convert("RGBA" if "A" in img.getbands() else "RGB")
                     img.save(out_path, "PNG")
                     created_paths.append(out_path)
+                    name_path = layers_dir / f"{layer_id}.name"
+                    name_path.write_text(safe_name, encoding="utf-8")
+                    created_paths.append(name_path)
             except HTTPException:
                 raise
             except Image.DecompressionBombError:
@@ -355,20 +473,29 @@ async def upload_layers(session_id: str, files: list[UploadFile] = File(...)):
     return {"layers": uploaded}
 
 @app.get("/api/layer/{session_id}/{layer_id}")
-def get_layer_image(session_id: str, layer_id: str):
-    sdir = get_session_dir(session_id)
+def get_layer_image(session_id: str, layer_id: str, request: Request):
+    sdir = require_session_dir(session_id, request)
     safe_lid = parse_uuid(layer_id, "layer_id")
     path = sdir / "layers" / f"{safe_lid}.png"
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Layer not found")
-    return FileResponse(path, media_type="image/png")
+    name_file = sdir / "layers" / f"{safe_lid}.name"
+    raw_name = name_file.read_text(encoding="utf-8").strip() if name_file.is_file() else ""
+    dl_stem = _sanitize_filename_part(Path(raw_name).stem) if raw_name else "layer"
+    if not dl_stem:
+        dl_stem = "layer"
+    return FileResponse(
+        path,
+        media_type="image/png",
+        headers={**NO_STORE_HEADERS, "Content-Disposition": f'inline; filename="{dl_stem}.png"'},
+    )
 
 @app.delete("/api/layer/{session_id}/{layer_id}")
-def delete_layer_image(session_id: str, layer_id: str):
-    sdir = get_session_dir(session_id)
+def delete_layer_image(session_id: str, layer_id: str, request: Request):
+    sdir = require_session_dir(session_id, request)
     safe_lid = parse_uuid(layer_id, "layer_id")
-    path = sdir / "layers" / f"{safe_lid}.png"
-    path.unlink(missing_ok=True)
+    (sdir / "layers" / f"{safe_lid}.png").unlink(missing_ok=True)
+    (sdir / "layers" / f"{safe_lid}.name").unlink(missing_ok=True)
     return {"deleted": safe_lid}
 
 @app.post("/api/preview")
@@ -380,7 +507,7 @@ async def run_preview(req: ProcessRequest, request: Request):
         return {"outputs": [], "status_updates": None}
 
     max_dim = req.preview_max_dim if req.preview_max_dim in ALLOWED_PREVIEW_DIMS else 480
-    sdir = get_session_dir(req.session_id)
+    sdir = require_session_dir(req.session_id, request)
 
     old_proc = ACTIVE_PREVIEW_PROCS.get(req.session_id)
     if old_proc and old_proc.returncode is None:
@@ -493,6 +620,9 @@ async def run_preview(req: ProcessRequest, request: Request):
         if current_proc is not None and ACTIVE_PREVIEW_PROCS.get(req.session_id) is current_proc:
             ACTIVE_PREVIEW_PROCS.pop(req.session_id, None)
 
+    out_stem = _build_output_stem(req.source_name, filt["name"])
+    (job_dir / ".download_stem").write_text(out_stem, encoding="utf-8")
+
     outputs = [
         {
             "name": p.name,
@@ -513,12 +643,12 @@ async def run_preview(req: ProcessRequest, request: Request):
     return payload
 
 @app.post("/api/apply")
-async def run_full_render(req: ProcessRequest):
+async def run_full_render(req: ProcessRequest, request: Request):
     filt = FILTERS_BY_ID.get(req.filter_id)
     if not filt:
         raise HTTPException(status_code=404, detail="Unknown filter")
 
-    sdir = get_session_dir(req.session_id)
+    sdir = require_session_dir(req.session_id, request)
     layers_dir = sdir / "layers"
     layers_dir.mkdir(exist_ok=True)
     input_paths = [
@@ -565,6 +695,9 @@ async def run_full_render(req: ProcessRequest):
             detail=str(e) if req.debug else "Filter execution failed.",
         )
 
+    out_stem = _build_output_stem(req.source_name, filt["name"])
+    (job_dir / ".download_stem").write_text(out_stem, encoding="utf-8")
+
     new_layers = []
     if mode != "download":
         projected_count = (
@@ -578,6 +711,12 @@ async def run_full_render(req: ProcessRequest):
                 detail=f"Outputting {len(res['outputs'])} layer(s) would exceed the session limit ({MAX_LAYERS_PER_SESSION}).",
             )
 
+        src_stem = Path(req.source_name).stem.strip() if req.source_name else ""
+        if src_stem and src_stem != filt["name"] and not src_stem.endswith(f"_{filt['name']}"):
+            layer_stem = f"{src_stem}_{filt['name']}"
+        else:
+            layer_stem = src_stem or filt["name"]
+
         total_outs = len(res["outputs"])
         for idx, out_path in enumerate(res["outputs"]):
             new_lid = str(uuid.uuid4())
@@ -586,10 +725,11 @@ async def run_full_render(req: ProcessRequest):
             with Image.open(dst) as img:
                 w, h = img.size
             layer_name = (
-                f"{filt['name']}.png"
+                f"{layer_stem}.png"
                 if total_outs == 1
-                else f"{filt['name']} #{idx}.png"
+                else f"{layer_stem} #{idx}.png"
             )
+            (layers_dir / f"{new_lid}.name").write_text(layer_name, encoding="utf-8")
             new_layers.append({
                 "id": new_lid,
                 "name": layer_name,
@@ -601,6 +741,7 @@ async def run_full_render(req: ProcessRequest):
         if mode == "replace" and new_layers:
             for old_path in input_paths:
                 old_path.unlink(missing_ok=True)
+                old_path.with_suffix(".name").unlink(missing_ok=True)
 
     outputs = [
         {
@@ -609,10 +750,12 @@ async def run_full_render(req: ProcessRequest):
         }
         for p in res["outputs"]
     ]
+    download_name = f"{out_stem}.zip" if len(outputs) > 1 else f"{out_stem}.png"
     payload: dict[str, Any] = {
         "job_id": job_id,
         "outputs": outputs,
         "layers": new_layers,
+        "download_name": download_name,
         "status_updates": res["status_updates"],
     }
     if req.debug:
@@ -624,20 +767,37 @@ async def run_full_render(req: ProcessRequest):
     return payload
 
 @app.get("/api/job/{session_id}/{job_id}/{filename}")
-def get_job_output(session_id: str, job_id: str, filename: str):
-    sdir = get_session_dir(session_id)
+def get_job_output(session_id: str, job_id: str, filename: str, request: Request):
+    sdir = require_session_dir(session_id, request)
     safe_jid = parse_uuid(job_id, "job_id")
     safe_name = Path(filename).name
-    path = sdir / "jobs" / safe_jid / "out" / safe_name
+    job_dir = sdir / "jobs" / safe_jid
+    out_dir = job_dir / "out"
+    path = out_dir / safe_name
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Output file not found")
-    return FileResponse(path, media_type="image/png")
+    stem_file = job_dir / ".download_stem"
+    out_stem = stem_file.read_text(encoding="utf-8").strip() if stem_file.is_file() else ""
+    if out_stem:
+        out_files = sorted(out_dir.glob("out*.png"))
+        if len(out_files) <= 1:
+            dl_name = f"{out_stem}.png"
+        else:
+            suffix = Path(safe_name).stem.replace("out", "").lstrip("_") or "0"
+            dl_name = f"{out_stem}_{suffix}.png"
+    else:
+        dl_name = safe_name
+    return FileResponse(
+        path,
+        media_type="image/png",
+        headers={**NO_STORE_HEADERS, "Content-Disposition": f'inline; filename="{dl_name}"'},
+    )
 
 @app.post("/api/download-layers-zip")
-def download_layers_zip(req: DownloadLayersZipRequest):
+def download_layers_zip(req: DownloadLayersZipRequest, request: Request):
     if not req.layers:
         raise HTTPException(status_code=400, detail="No layers selected")
-    sdir = get_session_dir(req.session_id)
+    sdir = require_session_dir(req.session_id, request)
     layers_dir = sdir / "layers"
 
     resolved: list[tuple[Path, str]] = []
@@ -669,17 +829,22 @@ def download_layers_zip(req: DownloadLayersZipRequest):
     return StreamingResponse(
         buf,
         media_type="application/zip",
-        headers={"Content-Disposition": "attachment; filename=gmic_layers.zip"},
+        headers={**NO_STORE_HEADERS, "Content-Disposition": "attachment; filename=gmic_layers.zip"},
     )
 
 @app.get("/api/download-zip/{session_id}/{job_id}")
-def download_zip(session_id: str, job_id: str):
-    sdir = get_session_dir(session_id)
+def download_zip(session_id: str, job_id: str, request: Request):
+    sdir = require_session_dir(session_id, request)
     safe_jid = parse_uuid(job_id, "job_id")
-    out_dir = sdir / "jobs" / safe_jid / "out"
+    job_dir = sdir / "jobs" / safe_jid
+    out_dir = job_dir / "out"
     files = sorted(out_dir.glob("out*.png"))
     if not files:
         raise HTTPException(status_code=404, detail="No output files to archive")
+
+    stem_file = job_dir / ".download_stem"
+    out_stem = stem_file.read_text(encoding="utf-8").strip() if stem_file.is_file() else ""
+    zip_stem = out_stem or f"gmic_result_{safe_jid[:8]}"
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -689,7 +854,10 @@ def download_zip(session_id: str, job_id: str):
     return StreamingResponse(
         buf,
         media_type="application/zip",
-        headers={"Content-Disposition": f"attachment; filename=gmic_result_{safe_jid[:8]}.zip"},
+        headers={
+            **NO_STORE_HEADERS,
+            "Content-Disposition": f'attachment; filename="{zip_stem}.zip"',
+        },
     )
 
 if FRONTEND_DIST.is_dir():

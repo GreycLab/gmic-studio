@@ -41,6 +41,20 @@ type TreeRow =
   | { key: string; kind: 'cat'; catName: string }
   | { key: string; kind: 'filter'; filter: GmicFilter };
 
+let initSessionPromise: Promise<{ session_id: string }> | null = null;
+function getInitialSession(): Promise<{ session_id: string }> {
+  if (!initSessionPromise) {
+    initSessionPromise = fetch('/api/session', { method: 'POST' }).then((r) => {
+      if (!r.ok) {
+        initSessionPromise = null;
+        throw new Error(`HTTP ${r.status}`);
+      }
+      return r.json();
+    });
+  }
+  return initSessionPromise;
+}
+
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_IMAGE_DIM = 2048;
 const MAX_FILES_PER_UPLOAD = 20;
@@ -312,8 +326,7 @@ export default function App() {
   }, [faves]);
 
   useEffect(() => {
-    fetch('/api/session', { method: 'POST' })
-      .then((r) => r.json())
+    getInitialSession()
       .then((d) => {
         setSessionId(d.session_id);
         addLog('info', `Session initialized (${d.session_id.slice(0, 8)}).`);
@@ -686,6 +699,7 @@ export default function App() {
               session_id: sessionId,
               filter_id: filt.id,
               layer_ids: currentLayers.map((l) => l.id),
+              source_name: currentLayers[0]?.name ?? null,
               params: vals,
               triggered_button: btnIdx,
               crop_center: crop,
@@ -1600,6 +1614,7 @@ export default function App() {
           session_id: sessionId,
           filter_id: selectedFilter.id,
           layer_ids: selectedLayers.map((l) => l.id),
+          source_name: selectedLayers[0]?.name ?? null,
           params: paramValues,
           preview_area_size: stageSizeRef.current,
           debug: isDebugMode,
