@@ -500,7 +500,7 @@ export default function App() {
         initialSampleTokensRef.current = [];
         if (addedAll.length > 0) {
           addLog('info', `Loaded sample image(s) from URL: ${matchedFilenames.join(', ')}`);
-          setLayers((prev) => [...prev, ...addedAll]);
+          setLayers((prev) => [...addedAll, ...prev]);
         }
       })
       .finally(() => {
@@ -1405,7 +1405,7 @@ export default function App() {
       `Uploaded ${added.length} layer(s): ${added.map((l) => `${l.name} (${l.width}×${l.height})`).join(', ')}`
     );
     initialPreviewTriggeredRef.current = true;
-    const nextLayers = [...layers, ...added];
+    const nextLayers = [...added, ...layers];
     const nextSelected = nextLayers.filter((l) => l.selected);
     setLayers(nextLayers);
     setFinalJob(null);
@@ -1449,7 +1449,7 @@ export default function App() {
       if (addedAll.length > 0) {
         initialPreviewTriggeredRef.current = true;
         addLog('info', `Loaded ${addedAll.length} sample image(s): ${filenames.join(', ')}`);
-        const nextLayers = [...layers, ...addedAll];
+        const nextLayers = [...addedAll, ...layers];
         const nextSelected = nextLayers.filter((l) => l.selected);
         setLayers(nextLayers);
         setFinalJob(null);
