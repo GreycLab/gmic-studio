@@ -55,6 +55,8 @@ function getInitialSession(): Promise<{ session_id: string }> {
   return initSessionPromise;
 }
 
+const initialSamplesPromises = new Map<string, Promise<LayerItem[]>>();
+
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_IMAGE_DIM = 2048;
 const MAX_FILES_PER_UPLOAD = 4;
@@ -443,7 +445,6 @@ export default function App() {
       setInitialSamplesPending(false);
       return;
     }
-    initialSampleTokensRef.current = [];
 
     const matchedFilenames: string[] = [];
     for (const tok of tokens) {
@@ -462,14 +463,14 @@ export default function App() {
       matchedFilenames.length = MAX_LAYERS_PER_SESSION;
     }
     if (matchedFilenames.length === 0) {
+      initialSampleTokensRef.current = [];
       setInitialSamplesPending(false);
       return;
     }
 
-    let cancelled = false;
-    let committed = false;
-    (async () => {
-      try {
+    let promise = initialSamplesPromises.get(sessionId);
+    if (!promise) {
+      promise = (async () => {
         const addedAll: LayerItem[] = [];
         for (const filename of matchedFilenames) {
           const res = await fetch(
@@ -487,23 +488,29 @@ export default function App() {
           );
           addedAll.push(...added);
         }
-        if (!cancelled && addedAll.length > 0) {
-          committed = true;
+        return addedAll;
+      })();
+      initialSamplesPromises.set(sessionId, promise);
+    }
+
+    let cancelled = false;
+    promise
+      .then((addedAll) => {
+        if (cancelled) return;
+        initialSampleTokensRef.current = [];
+        if (addedAll.length > 0) {
           addLog('info', `Loaded sample image(s) from URL: ${matchedFilenames.join(', ')}`);
           setLayers((prev) => [...prev, ...addedAll]);
         }
-      } finally {
+      })
+      .finally(() => {
         if (!cancelled) {
           setInitialSamplesPending(false);
         }
-      }
-    })();
+      });
 
     return () => {
       cancelled = true;
-      if (!committed) {
-        initialSampleTokensRef.current = tokens;
-      }
     };
   }, [sessionId, defaultImagesLoaded, defaultImages, addLog]);
 
