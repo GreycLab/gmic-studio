@@ -22,6 +22,7 @@ from PIL import Image
 from pydantic import BaseModel
 
 from gmic_runner import (
+    GmicExecutionError,
     InvalidFilterParamError,
     compute_preview_geometry,
     crop_resize_full_preview_outputs,
@@ -619,6 +620,12 @@ async def run_preview(req: ProcessRequest, request: Request):
         LAST_PREVIEW_JOB_DIR[req.session_id] = job_dir
         if prev_job_dir and prev_job_dir != job_dir and prev_job_dir.is_dir():
             shutil.rmtree(prev_job_dir, ignore_errors=True)
+    except GmicExecutionError as e:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(
+            status_code=422,
+            detail=str(e) if req.debug else "Preview computation failed.",
+        )
     except RuntimeError as e:
         shutil.rmtree(job_dir, ignore_errors=True)
         if await request.is_disconnected():
@@ -709,7 +716,14 @@ async def run_full_render(req: ProcessRequest, request: Request):
             timeout_sec=90,
             merge_layers=(mode == "download"),
         )
+    except GmicExecutionError as e:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(
+            status_code=422,
+            detail=str(e) if req.debug else "Filter execution failed.",
+        )
     except RuntimeError as e:
+        shutil.rmtree(job_dir, ignore_errors=True)
         raise HTTPException(
             status_code=500,
             detail=str(e) if req.debug else "Filter execution failed.",

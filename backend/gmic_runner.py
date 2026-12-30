@@ -15,6 +15,9 @@ FORBIDDEN_RUN_CALL_RE = re.compile(r"\brun\s*\(")
 class InvalidFilterParamError(ValueError):
     pass
 
+class GmicExecutionError(RuntimeError):
+    pass
+
 def validate_param_values(
     param_schemas: list[dict[str, Any]],
     param_values: dict[int, Any],
@@ -28,7 +31,7 @@ def validate_param_values(
             if val is not None and FORBIDDEN_RUN_CALL_RE.search(str(val)):
                 pname = p.get("name") or f"#{p['index']}"
                 raise InvalidFilterParamError(
-                    f"Invalid value for parameter '{pname}': calls to 'run()' are not allowed."
+                    f"Invalid value for parameter '{pname}'."
                 )
 
 def sanitize_gmic_text(text: str) -> str:
@@ -117,7 +120,7 @@ def format_gmic_arg(param: dict[str, Any], val: Any, triggered_button: int | Non
     if ptype in ("text", "value"):
         raw_s = str(val)
         if (ptype == "text" or val != param.get("default")) and FORBIDDEN_RUN_CALL_RE.search(raw_s):
-            raise InvalidFilterParamError("Calls to 'run()' are not allowed.")
+            raise InvalidFilterParamError("Invalid parameter value.")
         s = raw_s.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
         escaped = re.sub(r'(?<!\\)"', r'\"', s)
         trailing_bs = len(escaped) - len(escaped.rstrip("\\"))
@@ -562,7 +565,10 @@ async def run_gmic_job(
 
     if proc.returncode != 0:
         err = sanitize_gmic_text(stderr_bytes.decode("utf-8", errors="replace")).strip()
-        raise RuntimeError(err or f"G'MIC exit code {proc.returncode}")
+        msg = err or f"G'MIC exit code {proc.returncode}"
+        if proc.returncode > 0 and not (ENABLE_BWRAP and err.startswith("bwrap:")):
+            raise GmicExecutionError(msg)
+        raise RuntimeError(msg)
 
     stdout_txt = stdout_bytes.decode("utf-8", errors="replace")
     status_updates = None

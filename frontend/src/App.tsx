@@ -678,7 +678,7 @@ export default function App() {
           abortRef.current = null;
           setIsPreviewLoading(false);
         }
-        const msg = `Invalid value for "${invalidTextParam.name}": calls to 'run()' are not allowed.`;
+        const msg = `Invalid value for "${invalidTextParam.name}".`;
         addLog('warn', `[Preview] ${msg}`);
         if (!isDebugMode) setUserError(msg);
         return;

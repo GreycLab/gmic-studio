@@ -363,11 +363,9 @@ export const ParamPanel: React.FC<Props> = ({
       <div className="p-3 border-t border-zinc-200 dark:border-zinc-800 neutral:border-neutral-700 flex flex-wrap items-center justify-center gap-2">
         <button
           onClick={() => onApply('download')}
-          disabled={isApplying || !hasImage || hasInvalidParam || filter.command === '_none_'}
+          disabled={isApplying || !hasImage || filter.command === '_none_'}
           title={
-            hasInvalidParam
-              ? "Calls to 'run()' are not allowed in text parameters"
-              : !hasImage
+            !hasImage
               ? hasLoadedLayers
                 ? 'Select at least one input layer'
                 : 'Import or select an image first'
@@ -381,11 +379,9 @@ export const ParamPanel: React.FC<Props> = ({
 
         <button
           onClick={() => onApply('replace')}
-          disabled={isApplying || !hasImage || hasInvalidParam || filter.command === '_none_'}
+          disabled={isApplying || !hasImage || filter.command === '_none_'}
           title={
-            hasInvalidParam
-              ? "Calls to 'run()' are not allowed in text parameters"
-              : !hasImage
+            !hasImage
               ? hasLoadedLayers
                 ? 'Select at least one input layer'
                 : 'Import or select an image first'
@@ -399,11 +395,9 @@ export const ParamPanel: React.FC<Props> = ({
 
         <button
           onClick={() => onApply('new_layer')}
-          disabled={isApplying || !hasImage || hasInvalidParam || filter.command === '_none_'}
+          disabled={isApplying || !hasImage || filter.command === '_none_'}
           title={
-            hasInvalidParam
-              ? "Calls to 'run()' are not allowed in text parameters"
-              : !hasImage
+            !hasImage
               ? hasLoadedLayers
                 ? 'Select at least one input layer'
                 : 'Import or select an image first'
@@ -561,11 +555,7 @@ function renderParamControl(
         </div>
       );
     }
-    case 'text': {
-      const isInvalid = hasForbiddenRunCall(p, val);
-      const inputBorder = isInvalid
-        ? 'border-red-500 dark:border-red-500 neutral:border-red-400 focus:outline-none focus:ring-1 focus:ring-red-500'
-        : 'border-zinc-300 dark:border-zinc-700 neutral:border-neutral-500/60';
+    case 'text':
       return (
         <div className="space-y-1">
           <label className="block text-zinc-700 dark:text-zinc-300 neutral:text-neutral-100">{p.name}</label>
@@ -574,24 +564,18 @@ function renderParamControl(
               rows={3}
               value={val}
               onChange={(e) => onChange(e.target.value)}
-              className={`w-full bg-zinc-100 dark:bg-zinc-800 neutral:bg-neutral-700 border ${inputBorder} rounded p-2 text-sm text-zinc-900 dark:text-zinc-100 neutral:text-neutral-100 font-mono`}
+              className="w-full bg-zinc-100 dark:bg-zinc-800 neutral:bg-neutral-700 border border-zinc-300 dark:border-zinc-700 neutral:border-neutral-500/60 rounded p-2 text-sm text-zinc-900 dark:text-zinc-100 neutral:text-neutral-100 font-mono"
             />
           ) : (
             <input
               type="text"
               value={val}
               onChange={(e) => onChange(e.target.value)}
-              className={`w-full bg-zinc-100 dark:bg-zinc-800 neutral:bg-neutral-700 border ${inputBorder} rounded px-2.5 py-1 text-sm text-zinc-900 dark:text-zinc-100 neutral:text-neutral-100 font-mono`}
+              className="w-full bg-zinc-100 dark:bg-zinc-800 neutral:bg-neutral-700 border border-zinc-300 dark:border-zinc-700 neutral:border-neutral-500/60 rounded px-2.5 py-1 text-sm text-zinc-900 dark:text-zinc-100 neutral:text-neutral-100 font-mono"
             />
-          )}
-          {isInvalid && (
-            <p className="text-xs text-red-600 dark:text-red-400 neutral:text-red-300">
-              Calls to <code>run()</code> are not allowed.
-            </p>
           )}
         </div>
       );
-    }
     case 'button':
       return (
         <button
