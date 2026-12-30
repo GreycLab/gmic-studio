@@ -10,6 +10,7 @@ import time
 import unicodedata
 import uuid
 import zipfile
+from collections import defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from pydantic import BaseModel
 from gmic_runner import (
     GmicExecutionError,
     InvalidFilterParamError,
+    ServerBusyError,
     compute_preview_geometry,
     crop_resize_full_preview_outputs,
     get_full_images_meta,
@@ -62,12 +64,39 @@ Image.MAX_IMAGE_PIXELS = max(MAX_IMAGE_DIM * MAX_IMAGE_DIM * 4, 16_777_216)
 
 WORKSPACE_TTL_SEC = int(os.environ.get("GMIC_WORKSPACE_TTL_SEC", 3600))
 CLEANUP_INTERVAL_SEC = 300
-LAST_PREVIEW_JOB_DIR: dict[str, Path] = {}
+MAX_TOTAL_SESSIONS = max(10, int(os.environ.get("GMIC_MAX_TOTAL_SESSIONS", 1000)))
+RATE_LIMIT_ENABLED = os.environ.get("GMIC_RATE_LIMIT", "1") != "0"
+RATE_LIMIT_SESSION = int(os.environ.get("GMIC_RL_SESSION_PER_MIN", 20))
+RATE_LIMIT_UPLOAD = int(os.environ.get("GMIC_RL_UPLOAD_PER_MIN", 30))
+RATE_LIMIT_PREVIEW = int(os.environ.get("GMIC_RL_PREVIEW_PER_MIN", 120))
+RATE_LIMIT_APPLY = int(os.environ.get("GMIC_RL_APPLY_PER_MIN", 20))
+_RATE_BUCKETS: dict[str, list[float]] = defaultdict(list)
 
-def _prune_old_workspace_entries() -> None:
-    now = time.time()
-    if not WORK_DIR.is_dir():
+LAST_PREVIEW_JOB_DIR: dict[str, Path] = {}
+LAST_APPLY_JOB_DIR: dict[str, Path] = {}
+
+def _check_rate_limit(bucket: str, ip: str, limit: int, window_sec: int = 60) -> None:
+    if not RATE_LIMIT_ENABLED or limit <= 0:
         return
+    now = time.monotonic()
+    cutoff = now - window_sec
+    if len(_RATE_BUCKETS) > 4000:
+        stale = [k for k, ts in _RATE_BUCKETS.items() if not ts or ts[-1] <= cutoff]
+        for k in stale:
+            _RATE_BUCKETS.pop(k, None)
+    key = f"{bucket}:{ip or 'unknown'}"
+    timestamps = [t for t in _RATE_BUCKETS[key] if t > cutoff]
+    if len(timestamps) >= limit:
+        _RATE_BUCKETS[key] = timestamps
+        raise HTTPException(status_code=429, detail="Too many requests, please slow down.")
+    timestamps.append(now)
+    _RATE_BUCKETS[key] = timestamps
+
+def _prune_old_workspace_entries() -> list[str]:
+    now = time.time()
+    removed_sessions: list[str] = []
+    if not WORK_DIR.is_dir():
+        return removed_sessions
     for sess_dir in WORK_DIR.iterdir():
         if not sess_dir.is_dir():
             continue
@@ -88,14 +117,25 @@ def _prune_old_workspace_entries() -> None:
                         latest_mtime = max(latest_mtime, item.stat().st_mtime)
             if (now - latest_mtime) > WORKSPACE_TTL_SEC:
                 shutil.rmtree(sess_dir, ignore_errors=True)
+                removed_sessions.append(sess_dir.name)
         except OSError:
             pass
+    return removed_sessions
+
+def _forget_sessions(session_ids: list[str]) -> None:
+    for sid in session_ids:
+        LAST_PREVIEW_JOB_DIR.pop(sid, None)
+        LAST_APPLY_JOB_DIR.pop(sid, None)
+        ACTIVE_PREVIEW_PROCS.pop(sid, None)
+        ACTIVE_APPLY_PROCS.pop(sid, None)
 
 async def _workspace_cleanup_loop() -> None:
     while True:
         await asyncio.sleep(CLEANUP_INTERVAL_SEC)
         try:
-            await asyncio.to_thread(_prune_old_workspace_entries)
+            removed = await asyncio.to_thread(_prune_old_workspace_entries)
+            if removed:
+                _forget_sessions(removed)
         except Exception:
             pass
 
@@ -142,6 +182,7 @@ FILTERS_BY_ID = {
 }
 
 ACTIVE_PREVIEW_PROCS: dict[str, Any] = {}
+ACTIVE_APPLY_PROCS: dict[str, Any] = {}
 
 class ProcessRequest(BaseModel):
     session_id: str
@@ -364,6 +405,16 @@ def use_default_image(session_id: str, filename: str, request: Request):
 
 @app.post("/api/session")
 def create_session(request: Request, response: Response):
+    if request.headers.get("sec-fetch-site", "").lower() == "cross-site":
+        raise HTTPException(status_code=403, detail="Cross-site access forbidden")
+    _check_rate_limit("session", _get_client_ip(request), RATE_LIMIT_SESSION)
+    session_count = sum(1 for p in WORK_DIR.iterdir() if p.is_dir()) if WORK_DIR.is_dir() else 0
+    if session_count >= MAX_TOTAL_SESSIONS:
+        _forget_sessions(_prune_old_workspace_entries())
+        session_count = sum(1 for p in WORK_DIR.iterdir() if p.is_dir()) if WORK_DIR.is_dir() else 0
+        if session_count >= MAX_TOTAL_SESSIONS:
+            raise HTTPException(status_code=503, detail="Server busy (too many active sessions).")
+
     session_id = str(uuid.uuid4())
     existing_client = _verify_client_cookie(request.cookies.get(SESSION_COOKIE_NAME))
     client_id = existing_client or secrets.token_urlsafe(32)
@@ -390,6 +441,7 @@ def create_session(request: Request, response: Response):
 
 @app.post("/api/upload/{session_id}")
 async def upload_layers(session_id: str, request: Request, files: list[UploadFile] = File(...)):
+    _check_rate_limit("upload", _get_client_ip(request), RATE_LIMIT_UPLOAD)
     if not files:
         raise HTTPException(status_code=400, detail="No files provided.")
     if len(files) > MAX_FILES_PER_UPLOAD:
@@ -503,6 +555,7 @@ def delete_layer_image(session_id: str, layer_id: str, request: Request):
 
 @app.post("/api/preview")
 async def run_preview(req: ProcessRequest, request: Request):
+    _check_rate_limit("preview", _get_client_ip(request), RATE_LIMIT_PREVIEW)
     filt = FILTERS_BY_ID.get(req.filter_id)
     if not filt:
         raise HTTPException(status_code=404, detail="Unknown filter")
@@ -620,6 +673,15 @@ async def run_preview(req: ProcessRequest, request: Request):
         LAST_PREVIEW_JOB_DIR[req.session_id] = job_dir
         if prev_job_dir and prev_job_dir != job_dir and prev_job_dir.is_dir():
             shutil.rmtree(prev_job_dir, ignore_errors=True)
+    except ServerBusyError as e:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=503, detail=str(e))
+    except Image.DecompressionBombError:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(
+            status_code=422,
+            detail="Output image exceeds maximum allowed dimensions.",
+        )
     except GmicExecutionError as e:
         shutil.rmtree(job_dir, ignore_errors=True)
         raise HTTPException(
@@ -662,6 +724,7 @@ async def run_preview(req: ProcessRequest, request: Request):
 
 @app.post("/api/apply")
 async def run_full_render(req: ProcessRequest, request: Request):
+    _check_rate_limit("apply", _get_client_ip(request), RATE_LIMIT_APPLY)
     filt = FILTERS_BY_ID.get(req.filter_id)
     if not filt:
         raise HTTPException(status_code=404, detail="Unknown filter")
@@ -703,6 +766,20 @@ async def run_full_render(req: ProcessRequest, request: Request):
     except InvalidFilterParamError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    old_apply = ACTIVE_APPLY_PROCS.get(req.session_id)
+    if old_apply and old_apply.returncode is None:
+        try:
+            old_apply.kill()
+        except ProcessLookupError:
+            pass
+
+    current_apply_proc = None
+
+    def register_apply_proc(proc):
+        nonlocal current_apply_proc
+        current_apply_proc = proc
+        ACTIVE_APPLY_PROCS[req.session_id] = proc
+
     try:
         full_meta = get_full_images_meta(input_paths, zoom_factor=filt["zoomFactor"], area_size=req.preview_area_size, randomized=req.randomized)
         res = await run_gmic_job(
@@ -714,8 +791,13 @@ async def run_full_render(req: ProcessRequest, request: Request):
             gmic_env=full_meta,
             triggered_button=req.triggered_button,
             timeout_sec=90,
+            on_process_created=register_apply_proc,
+            is_disconnected=request.is_disconnected,
             merge_layers=(mode == "download"),
         )
+    except ServerBusyError as e:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=503, detail=str(e))
     except GmicExecutionError as e:
         shutil.rmtree(job_dir, ignore_errors=True)
         raise HTTPException(
@@ -724,10 +806,15 @@ async def run_full_render(req: ProcessRequest, request: Request):
         )
     except RuntimeError as e:
         shutil.rmtree(job_dir, ignore_errors=True)
+        if await request.is_disconnected():
+            raise HTTPException(status_code=499, detail="Cancelled")
         raise HTTPException(
             status_code=500,
             detail=str(e) if req.debug else "Filter execution failed.",
         )
+    finally:
+        if current_apply_proc is not None and ACTIVE_APPLY_PROCS.get(req.session_id) is current_apply_proc:
+            ACTIVE_APPLY_PROCS.pop(req.session_id, None)
 
     out_stem = _build_output_stem(req.source_name, filt["name"])
     (job_dir / ".download_stem").write_text(out_stem, encoding="utf-8")
@@ -752,30 +839,47 @@ async def run_full_render(req: ProcessRequest, request: Request):
             layer_stem = src_stem or filt["name"]
 
         total_outs = len(res["outputs"])
-        for idx, out_path in enumerate(res["outputs"]):
-            new_lid = str(uuid.uuid4())
-            dst = layers_dir / f"{new_lid}.png"
-            shutil.copy2(out_path, dst)
-            with Image.open(dst) as img:
-                w, h = img.size
-            layer_name = (
-                f"{layer_stem}.png"
-                if total_outs == 1
-                else f"{layer_stem} #{idx}.png"
+        try:
+            for idx, out_path in enumerate(res["outputs"]):
+                new_lid = str(uuid.uuid4())
+                dst = layers_dir / f"{new_lid}.png"
+                shutil.copy2(out_path, dst)
+                with Image.open(dst) as img:
+                    w, h = img.size
+                layer_name = (
+                    f"{layer_stem}.png"
+                    if total_outs == 1
+                    else f"{layer_stem} #{idx}.png"
+                )
+                (layers_dir / f"{new_lid}.name").write_text(layer_name, encoding="utf-8")
+                new_layers.append({
+                    "id": new_lid,
+                    "name": layer_name,
+                    "width": w,
+                    "height": h,
+                    "url": f"/api/layer/{req.session_id}/{new_lid}",
+                })
+        except Image.DecompressionBombError:
+            for nl in new_layers:
+                (layers_dir / f"{nl['id']}.png").unlink(missing_ok=True)
+                (layers_dir / f"{nl['id']}.name").unlink(missing_ok=True)
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise HTTPException(
+                status_code=422,
+                detail="Output image exceeds maximum allowed dimensions.",
             )
-            (layers_dir / f"{new_lid}.name").write_text(layer_name, encoding="utf-8")
-            new_layers.append({
-                "id": new_lid,
-                "name": layer_name,
-                "width": w,
-                "height": h,
-                "url": f"/api/layer/{req.session_id}/{new_lid}",
-            })
 
         if mode == "replace" and new_layers:
             for old_path in input_paths:
                 old_path.unlink(missing_ok=True)
                 old_path.with_suffix(".name").unlink(missing_ok=True)
+
+        shutil.rmtree(job_dir, ignore_errors=True)
+    else:
+        prev_apply_dir = LAST_APPLY_JOB_DIR.get(req.session_id)
+        LAST_APPLY_JOB_DIR[req.session_id] = job_dir
+        if prev_apply_dir and prev_apply_dir != job_dir and prev_apply_dir.is_dir():
+            shutil.rmtree(prev_apply_dir, ignore_errors=True)
 
     outputs = [
         {

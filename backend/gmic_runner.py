@@ -10,12 +10,43 @@ from PIL import Image
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 WORK_DIR = BASE_DIR / "workspace"
-FORBIDDEN_RUN_CALL_RE = re.compile(r"\brun\s*\(")
+FORBIDDEN_MATH_CALL_RE = re.compile(r"\b(?:run|for|while|repeat|do)\s*\(")
+FORBIDDEN_RUN_CALL_RE = FORBIDDEN_MATH_CALL_RE
+
+GMIC_OMP_THREADS = max(1, int(os.environ.get("GMIC_OMP_THREADS", "2")))
+GMIC_MAX_CONCURRENT_JOBS = max(
+    1,
+    int(os.environ.get("GMIC_MAX_CONCURRENT_JOBS", str(max(2, min(4, os.cpu_count() or 2))))),
+)
+GMIC_MAX_WAITING_JOBS = max(0, int(os.environ.get("GMIC_MAX_WAITING_JOBS", "6")))
+GMIC_MAX_MEMORY_BYTES = max(
+    256 * 1024 * 1024,
+    int(os.environ.get("GMIC_MAX_MEMORY_BYTES", str(2 * 1024 * 1024 * 1024))),
+)
+GMIC_MAX_FSIZE_BYTES = max(
+    10 * 1024 * 1024,
+    int(os.environ.get("GMIC_MAX_FSIZE_BYTES", str(100 * 1024 * 1024))),
+)
+
+_JOB_SEMAPHORE: asyncio.Semaphore | None = None
+_JOB_SEMAPHORE_LOOP: asyncio.AbstractEventLoop | None = None
+_WAITING_JOBS = 0
+
+def _get_job_semaphore() -> asyncio.Semaphore:
+    global _JOB_SEMAPHORE, _JOB_SEMAPHORE_LOOP
+    loop = asyncio.get_running_loop()
+    if _JOB_SEMAPHORE is None or _JOB_SEMAPHORE_LOOP is not loop:
+        _JOB_SEMAPHORE = asyncio.Semaphore(GMIC_MAX_CONCURRENT_JOBS)
+        _JOB_SEMAPHORE_LOOP = loop
+    return _JOB_SEMAPHORE
 
 class InvalidFilterParamError(ValueError):
     pass
 
 class GmicExecutionError(RuntimeError):
+    pass
+
+class ServerBusyError(RuntimeError):
     pass
 
 def validate_param_values(
@@ -43,12 +74,16 @@ def sanitize_gmic_text(text: str) -> str:
     )
 GMIC_BIN = BASE_DIR / "data" / "gmic"
 BWRAP_BIN = shutil.which("bwrap")
+PRLIMIT_BIN = shutil.which("prlimit")
 
 def _detect_bwrap() -> bool:
+    require_bwrap = os.environ.get("GMIC_REQUIRE_BWRAP", "0") == "1"
     mode = os.environ.get("GMIC_USE_BWRAP", "auto")
-    if mode == "0":
+    if mode == "0" and not require_bwrap:
         return False
     if not BWRAP_BIN:
+        if require_bwrap:
+            raise RuntimeError("bubblewrap (bwrap) is required (GMIC_REQUIRE_BWRAP=1) but not installed.")
         return False
     try:
         res = subprocess.run(
@@ -59,12 +94,44 @@ def _detect_bwrap() -> bool:
         if res.returncode == 0:
             print("[INFO] bubblewrap (bwrap) sandbox enabled.")
             return True
+        if require_bwrap:
+            raise RuntimeError("bubblewrap (bwrap) is required (GMIC_REQUIRE_BWRAP=1) but blocked.")
         print("[WARN] bubblewrap blocked (Ubuntu 24.04 AppArmor?) -> running directly without sandbox for local dev.")
         return False
+    except RuntimeError:
+        raise
     except Exception:
+        if require_bwrap:
+            raise RuntimeError("bubblewrap (bwrap) check failed (GMIC_REQUIRE_BWRAP=1).")
         return False
 
+def _detect_prlimit() -> bool:
+    if os.environ.get("GMIC_USE_PRLIMIT", "auto") == "0" or not PRLIMIT_BIN:
+        return False
+    try:
+        res = subprocess.run(
+            [
+                PRLIMIT_BIN,
+                f"--as={GMIC_MAX_MEMORY_BYTES}",
+                f"--fsize={GMIC_MAX_FSIZE_BYTES}",
+                "true",
+            ],
+            capture_output=True,
+            timeout=3,
+        )
+        if res.returncode == 0:
+            print(
+                f"[INFO] prlimit enabled (as={GMIC_MAX_MEMORY_BYTES // (1024 * 1024)}MB, "
+                f"fsize={GMIC_MAX_FSIZE_BYTES // (1024 * 1024)}MB)."
+            )
+            return True
+    except Exception:
+        pass
+    print("[WARN] prlimit unavailable -> running without rlimit wrapper.")
+    return False
+
 ENABLE_BWRAP = _detect_bwrap()
+ENABLE_PRLIMIT = _detect_prlimit()
 
 def _format_number(val: Any) -> str:
     f = float(val)
@@ -122,7 +189,11 @@ def format_gmic_arg(param: dict[str, Any], val: Any, triggered_button: int | Non
         if (ptype == "text" or val != param.get("default")) and FORBIDDEN_RUN_CALL_RE.search(raw_s):
             raise InvalidFilterParamError("Invalid parameter value.")
         s = raw_s.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
-        escaped = re.sub(r'(?<!\\)"', r'\"', s)
+        escaped = re.sub(
+            r'(\\*)(")',
+            lambda m: m.group(1) + ('\\"' if len(m.group(1)) % 2 == 0 else '"'),
+            s,
+        )
         trailing_bs = len(escaped) - len(escaped.rstrip("\\"))
         if trailing_bs % 2 == 1:
             escaped += "\\"
@@ -499,6 +570,17 @@ async def run_gmic_job(
         "output", str(out_pattern),
     ]
 
+    if ENABLE_PRLIMIT and PRLIMIT_BIN:
+        exec_args = [
+            PRLIMIT_BIN,
+            f"--as={GMIC_MAX_MEMORY_BYTES}",
+            f"--fsize={GMIC_MAX_FSIZE_BYTES}",
+            f"--cpu={timeout_sec + 5}",
+            *gmic_args,
+        ]
+    else:
+        exec_args = gmic_args
+
     if ENABLE_BWRAP:
         ro_binds: list[str] = []
         job_root_resolved = job_root.resolve()
@@ -519,49 +601,93 @@ async def run_gmic_job(
             "--chdir", str(output_dir),
             "--unshare-net",
             "--die-with-parent",
-            *gmic_args,
+            *exec_args,
         ]
     else:
-        cmd_to_run = gmic_args
+        cmd_to_run = exec_args
 
-    proc = await asyncio.create_subprocess_exec(
-        *cmd_to_run,
-        cwd=str(output_dir),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    if on_process_created:
-        on_process_created(proc)
+    global _WAITING_JOBS
+    sem = _get_job_semaphore()
+    if sem.locked() and _WAITING_JOBS >= GMIC_MAX_WAITING_JOBS:
+        raise ServerBusyError("Server is busy, please try again shortly.")
 
-    comm_task = asyncio.create_task(proc.communicate())
+    _WAITING_JOBS += 1
+    acquired = False
     try:
         if is_disconnected is None:
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(comm_task, timeout=timeout_sec)
+            await sem.acquire()
+            acquired = True
         else:
-            deadline = asyncio.get_running_loop().time() + timeout_sec
-            while not comm_task.done():
-                remaining = deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
-                    raise asyncio.TimeoutError()
-                done, _ = await asyncio.wait({comm_task}, timeout=min(0.15, remaining))
-                if not done and await is_disconnected():
-                    proc.kill()
-                    await proc.wait()
-                    comm_task.cancel()
-                    try:
-                        await comm_task
-                    except asyncio.CancelledError:
-                        pass
-                    raise RuntimeError("Client disconnected")
-            stdout_bytes, stderr_bytes = comm_task.result()
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
+            acquire_task = asyncio.create_task(sem.acquire())
+            try:
+                while not acquire_task.done():
+                    done, _ = await asyncio.wait({acquire_task}, timeout=0.15)
+                    if not done and await is_disconnected():
+                        acquire_task.cancel()
+                        try:
+                            await acquire_task
+                        except asyncio.CancelledError:
+                            pass
+                        raise RuntimeError("Client disconnected")
+                acquire_task.result()
+                acquired = True
+            except BaseException:
+                if (
+                    acquire_task.done()
+                    and not acquire_task.cancelled()
+                    and acquire_task.exception() is None
+                ):
+                    sem.release()
+                raise
+    finally:
+        _WAITING_JOBS -= 1
+
+    proc_env = os.environ.copy()
+    proc_env["OMP_NUM_THREADS"] = str(GMIC_OMP_THREADS)
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd_to_run,
+            cwd=str(output_dir),
+            env=proc_env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        if on_process_created:
+            on_process_created(proc)
+
+        comm_task = asyncio.create_task(proc.communicate())
         try:
-            await comm_task
-        except asyncio.CancelledError:
-            pass
-        raise RuntimeError(f"Execution timed out ({timeout_sec}s).")
+            if is_disconnected is None:
+                stdout_bytes, stderr_bytes = await asyncio.wait_for(comm_task, timeout=timeout_sec)
+            else:
+                deadline = asyncio.get_running_loop().time() + timeout_sec
+                while not comm_task.done():
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        raise asyncio.TimeoutError()
+                    done, _ = await asyncio.wait({comm_task}, timeout=min(0.15, remaining))
+                    if not done and await is_disconnected():
+                        proc.kill()
+                        await proc.wait()
+                        comm_task.cancel()
+                        try:
+                            await comm_task
+                        except asyncio.CancelledError:
+                            pass
+                        raise RuntimeError("Client disconnected")
+                stdout_bytes, stderr_bytes = comm_task.result()
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            try:
+                await comm_task
+            except asyncio.CancelledError:
+                pass
+            raise RuntimeError(f"Execution timed out ({timeout_sec}s).")
+    finally:
+        if acquired:
+            sem.release()
 
     if proc.returncode != 0:
         err = sanitize_gmic_text(stderr_bytes.decode("utf-8", errors="replace")).strip()
