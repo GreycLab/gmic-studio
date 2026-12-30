@@ -95,12 +95,7 @@ export const FilterTree: React.FC<Props> = React.memo(({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-white dark:bg-zinc-900 neutral:bg-neutral-600 border-t border-zinc-200 dark:border-zinc-800 neutral:border-neutral-700">
-      <div className="px-3 pt-2.5 pb-1.5 flex items-center justify-between shrink-0">
-        <span className="text-[13px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 neutral:text-neutral-300">
-          Filters ({hasSearch ? `${matchingFilterCount}/${totalFilterCount}` : totalFilterCount})
-        </span>
-      </div>
-      <div className="px-2 pb-2 border-b border-zinc-200 dark:border-zinc-800 neutral:border-neutral-700 space-y-1.5">
+      <div className="px-2 pt-2.5 pb-1.5 shrink-0">
         <div className="flex items-center gap-2 bg-zinc-100 dark:bg-zinc-800 neutral:bg-neutral-700 rounded px-2 py-1.5 border border-zinc-200 dark:border-zinc-700 neutral:border-neutral-500/60">
           <Search size={14} className="text-zinc-400 shrink-0" />
           <input
@@ -127,6 +122,11 @@ export const FilterTree: React.FC<Props> = React.memo(({
             </button>
           )}
         </div>
+      </div>
+      <div className="px-3 pt-1 pb-2 flex items-center justify-between shrink-0 border-b border-zinc-200 dark:border-zinc-800 neutral:border-neutral-700">
+        <span className="text-[13px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 neutral:text-neutral-300">
+          {hasSearch ? `Matching filters (${matchingFilterCount}/${totalFilterCount})` : `Available filters (${totalFilterCount})`}
+        </span>
       </div>
 
       <div
