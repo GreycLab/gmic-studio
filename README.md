@@ -6,21 +6,22 @@
 
 ## Features
 
-- **Full G'MIC Filter Catalog**: Browse and search hundreds of G'MIC filters organized by category, with filter thumbnails, hover previews, and direct URL deep-linking (`?filter=...`, `?category=...`).
+- **Full G'MIC Filter Catalog**: Browse and search hundreds of G'MIC filters organized by category, with filter thumbnails, hover previews, and direct URL deep-linking (`?filter=...`, `?category=...`, `?sample=...`).
 - **Favorites (*Faves*)**: Save, rename, and recall custom filter presets in your browser (`localStorage`).
-- **Multi-Layer Workflow**: Upload multiple images (up to 2048×2048 px, 10 MB per file) or pick built-in sample images, reorder layers, toggle active input layers, and download selected layers individually or as a `.zip` archive.
+- **Multi-Layer Workflow**: Upload multiple images (up to 4 layers, 2048×2048 px, 10 MB per file) or pick built-in sample images, reorder layers, toggle active input layers, and download selected layers individually or as a `.zip` archive.
 - **Interactive Preview**:
   - Real-time preview with configurable resolution (**Smaller**: 320 px, **Normal**: 480 px, **Larger**: 640 px).
   - Zoom & pan support (mouse wheel, `+`/`-` shortcuts, drag-to-pan) when supported by the filter.
   - Split-view comparison modes (*Forward/Backward Horizontal & Vertical*, *Duplicate*, *Checkered*, and right-click hold to view original).
   - Interactive keypoints directly draggable on the preview canvas.
 - **Flexible Parameter Panel & Export**:
-  - Supports all G'MIC widget types (`int`, `float`, `bool`, `choice`, `color` RGB/RGBA, `point`, `text`, `button`, `note`, `link`, `separator`), dynamic visibility via `status` updates, randomize, reset, and CLI command copy.
-  - Apply at full resolution to **Download** (PNG or merged ZIP), **Replace Current Layer**, or **Add as New Layer**.
+  - Supports all G'MIC widget types (`int`, `float`, `bool`, `choice`, `color` RGB/RGBA, `point`, `text`, `button`, `note`, `link`, `separator`), dynamic visibility & propagation via `status` updates, randomize, reset, and CLI command copy.
+  - Apply at full resolution to **Download** (PNG or merged ZIP), **Replace Current Layer**, or **Add as New Layer** (capped at 4 output layers when not merged).
 - **Themes, Layout & Debug Mode**:
   - **Light**, **Neutral**, and **Dark** themes, switchable middle/right parameter panel layout.
   - Built-in resizable G'MIC command/log console via `?log=true`.
-- **Sandboxed Execution**: Runs the hardened `gmic` binary inside [`bubblewrap`](https://github.com/containers/bubblewrap) (`bwrap --unshare-net`) when available, with automatic fallback for restricted local environments.
+- **Hardened & Sandboxed Execution**:
+  - Runs the hardened `gmic` binary inside [`bubblewrap`](https://github.com/containers/bubblewrap) (`bwrap --unshare-net`) with `prlimit` memory/file-size/CPU caps, OpenMP thread limits, global concurrency queuing, per-IP rate limiting, and non-shareable private session image URLs.
 
 ---
 
@@ -29,8 +30,8 @@
 ```text
 gmic-studio/
 ├── backend/
-│   ├── main.py              # FastAPI server, session/layer management, static serving
-│   ├── gmic_runner.py       # G'MIC job runner, bwrap sandboxing, preview geometry & status parser
+│   ├── main.py              # FastAPI server, session auth, rate limiting, layer & job management
+│   ├── gmic_runner.py       # G'MIC job runner, bwrap/prlimit sandboxing, concurrency & status parser
 │   ├── json_parser.py       # Parser for data/gmic_studio.json and thumbnail resolution
 │   └── requirements.txt     # Python dependencies
 ├── frontend/
@@ -132,7 +133,7 @@ This script will:
 
 #### Option B: Manual setup
 
-Requires **Python 3.10+**, **Node.js ≥ 18**, **npm**, and optionally **bubblewrap** (`bwrap`). The `workspace/` directory is created automatically by the backend on startup.
+Requires **Python 3.10+**, **Node.js ≥ 18**, **npm**, and **bubblewrap** (`bwrap`) for sandboxing. The `workspace/` directory is created automatically by the backend on startup.
 
 1. **Backend dependencies:**
    ```bash
@@ -163,19 +164,188 @@ Start both the FastAPI backend (`http://127.0.0.1:8000`) and the Vite dev server
 
 Open **http://localhost:5173** in your browser.
 
-### Production Mode (Single Server)
+### Local Single-Server Test
 
 Serve both the API and the built `frontend/dist` bundle from Uvicorn:
 
 ```bash
-backend/.venv/bin/python -m uvicorn main:app --app-dir backend --host 0.0.0.0 --port 8000
+backend/.venv/bin/python -m uvicorn main:app --app-dir backend --host 127.0.0.1 --port 8000
 ```
 
-Open **http://localhost:8000** in your browser.
+Open **http://127.0.0.1:8000** in your browser.
 
 ---
 
-## Useful Tips & Configuration
+## Production Deployment & Security Hardening
+
+### Built-in Protections
+
+The application already includes several security and anti-DoS defenses out of the box:
+- **Process Sandboxing (`bwrap`)**: Isolates `gmic` with `--unshare-net` (no network access), read-only root mount, hidden `workspace/` via `tmpfs` (only the current job directory and input layers are exposed), and `--die-with-parent`.
+- **Resource Caps (`prlimit` + OpenMP + Concurrency Queue)**: Bounds virtual memory (`2 GB`), max output file size (`100 MB`), CPU time, OpenMP threads (`2` per job), and total concurrent/queued `gmic` jobs (returning `503` when busy), plus automatic process cancellation on client disconnect for both `/api/preview` and `/api/apply`.
+- **Private Non-Shareable Image URLs**: User-uploaded and filtered image URLs (`/api/layer/...`, `/api/job/...`, `/api/download-zip/...`) require an HMAC-signed `HttpOnly; SameSite=Strict` session cookie (`gmic_client_id`), reject `Sec-Fetch-Site: cross-site` requests, and return `Cache-Control: no-store, private` + `X-Robots-Tag: noindex, nofollow`.
+- **Input & Output Validation**: Strict parameter formatting, blocking of loop/execution primitives (`run()`, `for()`, `while()`, `repeat()`, `do()`) in text parameters, `Pillow` decompression bomb limits, and a hard cap of 4 input/output layers (`if $!>4 k[0-3] fi`).
+
+### 1. Mandatory Production Environment Settings
+
+For a public-facing server, configure the following environment variables (for example in `/etc/gmic-studio.env` with `chmod 600`):
+
+```ini
+# Fail closed if bubblewrap is unavailable or blocked (never run unsandboxed)
+GMIC_REQUIRE_BWRAP=1
+
+# Restrict CORS strictly to your public HTTPS origin (never leave "*" in production)
+GMIC_CORS_ORIGINS=https://gmic-studio.example.org
+
+# Strong static HMAC secret for signing session cookies (generate with: openssl rand -hex 32)
+GMIC_SESSION_SECRET=<replace-with-64-hex-chars>
+
+# Optional: also bind each session strictly to the client's IP address
+# (Disable if mobile/dual-stack users hit false positives on IP changes)
+GMIC_BIND_SESSION_IP=0
+
+# Tune concurrency & resource caps to match your server hardware
+GMIC_MAX_CONCURRENT_JOBS=2
+GMIC_MAX_WAITING_JOBS=6
+GMIC_OMP_THREADS=2
+GMIC_MAX_MEMORY_BYTES=2147483648
+GMIC_MAX_FSIZE_BYTES=104857600
+
+# Tighten workspace retention & session cap if disk space is limited
+GMIC_MAX_TOTAL_SESSIONS=1000
+GMIC_WORKSPACE_TTL_SEC=1800
+```
+
+> **Important — Run Uvicorn with `--workers 1`:**
+> In-memory state (the global job concurrency semaphore, active preview/apply process tracking for cancellation, and per-IP rate-limiting buckets) lives inside the Python process. Always run **a single Uvicorn worker** (`--workers 1`) and bind it only to localhost (`--host 127.0.0.1 --port 8000`) behind a reverse proxy.
+
+### 2. Run Behind an HTTPS Reverse Proxy (Nginx Example)
+
+Always terminate **TLS (HTTPS)** at a reverse proxy (Nginx or Caddy) so the `Secure` attribute is enabled on the `gmic_client_id` cookie, and enforce proxy-level rate limiting and body-size limits before requests reach Python.
+
+Example `/etc/nginx/sites-available/gmic-studio`:
+
+```nginx
+limit_req_zone $binary_remote_addr zone=gmic_api:10m rate=15r/s;
+limit_req_zone $binary_remote_addr zone=gmic_heavy:10m rate=2r/s;
+limit_conn_zone $binary_remote_addr zone=gmic_conn:10m;
+
+server {
+    listen 443 ssl http2;
+    server_name gmic-studio.example.org;
+
+    # TLS certificates (Let's Encrypt / Certbot)
+    ssl_certificate     /etc/letsencrypt/live/gmic-studio.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/gmic-studio.example.org/privkey.pem;
+
+    # Security headers
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "same-origin" always;
+
+    # Max 4 files * 10 MB + multipart overhead
+    client_max_body_size 45m;
+    limit_conn gmic_conn 20;
+
+    location /api/apply {
+        limit_req zone=gmic_heavy burst=5 nodelay;
+        proxy_pass http://127.0.0.1:8000;
+        proxy_read_timeout 120s;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location /api/preview {
+        limit_req zone=gmic_api burst=15 nodelay;
+        proxy_pass http://127.0.0.1:8000;
+        proxy_read_timeout 45s;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location / {
+        limit_req zone=gmic_api burst=30 nodelay;
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+When running behind Nginx/Caddy on localhost, pass `--proxy-headers --forwarded-allow-ips=127.0.0.1` to Uvicorn so `_get_client_ip` reads the real client IP from `X-Forwarded-For`.
+
+### 3. Run as an Unprivileged `systemd` Service
+
+Never run the server as `root`. Create a dedicated system user (e.g. `gmicstudio`) owning `/opt/gmic-studio` (making `data/` read-only to the service user except during updates, and `workspace/` writable):
+
+Example `/etc/systemd/system/gmic-studio.service`:
+
+```ini
+[Unit]
+Description=G'MIC Studio Web Service
+After=network.target
+
+[Service]
+Type=simple
+User=gmicstudio
+Group=gmicstudio
+WorkingDirectory=/opt/gmic-studio
+EnvironmentFile=/etc/gmic-studio.env
+ExecStart=/opt/gmic-studio/backend/.venv/bin/python -m uvicorn main:app \
+  --app-dir backend \
+  --host 127.0.0.1 \
+  --port 8000 \
+  --workers 1 \
+  --proxy-headers \
+  --forwarded-allow-ips=127.0.0.1
+Restart=always
+RestartSec=3
+
+# Service-level cgroup & filesystem hardening (compatible with bubblewrap)
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/gmic-studio/workspace
+MemoryMax=4G
+CPUQuota=300%
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enable and verify in the logs that both `bubblewrap` and `prlimit` are active:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now gmic-studio
+sudo journalctl -u gmic-studio -n 50 --no-pager
+```
+
+Look for:
+```text
+[INFO] bubblewrap (bwrap) sandbox enabled.
+[INFO] prlimit enabled (as=2048MB, fsize=100MB).
+```
+
+> **Note for Ubuntu 24.04+**: If `bubblewrap` is blocked under `systemd` by AppArmor user-namespace restrictions, verify that `install_deps.sh` installed `/etc/apparmor.d/bwrap` and that `gmicstudio` can run `bwrap --ro-bind / / --unshare-net true`.
+
+### 4. Firewall & Maintenance Checklist
+
+- **Firewall**: Only expose ports `80` and `443` publicly (`ufw allow 80,443/tcp`); keep port `8000` bound to `127.0.0.1`.
+- **Disable dev bundle**: Ensure `frontend/dist` is freshly built (`npm run build`) and never run `vite` (`./run.sh`) in production.
+- **Updates**: Keep OS security updates (`bubblewrap`, `python3`, `nginx`, kernel) current and periodically rebuild `data/gmic` (`make gmic_studio`) + run `./gmic update_gmic_studio` in `data/`.
+
+---
+
+## Useful Tips & Environment Reference
 
 - **Debug / Log Console**: Append `?log=true` to the URL (e.g. `http://localhost:5173/?log=true`) to display the resizable G'MIC command & stderr log panel at the bottom of the viewport.
 - **Keyboard Shortcuts**:
@@ -183,11 +353,23 @@ Open **http://localhost:8000** in your browser.
   - `P`: Toggle filtered preview on/off
   - `+` / `-`: Zoom in/out on the preview
   - `↑` / `↓` / `←` / `→` / `Enter`: Navigate and open categories/filters in the tree
-- **Environment Variables** (backend):
-  - `GMIC_USE_BWRAP`: Set to `0` to disable `bubblewrap` sandboxing (default: `auto`).
+- **Backend Environment Variables**:
+  - `GMIC_USE_BWRAP`: `auto` (default) or `0` to disable `bubblewrap` sandboxing.
+  - `GMIC_REQUIRE_BWRAP`: Set to `1` to abort startup if `bubblewrap` is unavailable (recommended in production; default: `0`).
+  - `GMIC_USE_PRLIMIT`: `auto` (default) or `0` to disable `prlimit`.
+  - `GMIC_MAX_MEMORY_BYTES`: Max virtual memory per `gmic` process in bytes (default: `2147483648`, 2 GB).
+  - `GMIC_MAX_FSIZE_BYTES`: Max single file size written by `gmic` in bytes (default: `104857600`, 100 MB).
+  - `GMIC_OMP_THREADS`: Max OpenMP threads per `gmic` job (default: `2`).
+  - `GMIC_MAX_CONCURRENT_JOBS`: Max concurrent `gmic` processes (default: `2`–`4` depending on CPU count).
+  - `GMIC_MAX_WAITING_JOBS`: Max queued jobs before returning HTTP `503` (default: `6`).
   - `GMIC_MAX_UPLOAD_BYTES`: Max upload size per file in bytes (default: `10485760`, 10 MB).
   - `GMIC_MAX_IMAGE_DIM`: Max input image width/height in pixels (default: `2048`).
-  - `GMIC_MAX_FILES_PER_UPLOAD`: Max files per upload batch (default: `20`).
-  - `GMIC_MAX_LAYERS_PER_SESSION`: Max layers stored per session (default: `64`).
+  - `GMIC_MAX_FILES_PER_UPLOAD`: Max files per upload batch (default: `4`).
+  - `GMIC_MAX_LAYERS_PER_SESSION`: Max layers stored per session (default: `4`).
+  - `GMIC_MAX_TOTAL_SESSIONS`: Max active session directories in `workspace/` (default: `1000`).
   - `GMIC_WORKSPACE_TTL_SEC`: Session/job cleanup interval TTL in seconds (default: `3600`).
+  - `GMIC_SESSION_SECRET`: HMAC key for signing session cookies (auto-generated into `workspace/.secret` if unset).
+  - `GMIC_BIND_SESSION_IP`: Set to `1` to bind sessions to client IP in addition to the `HttpOnly` cookie (default: `0`).
   - `GMIC_CORS_ORIGINS`: Comma-separated allowed CORS origins (default: `*`).
+  - `GMIC_RATE_LIMIT`: `1` (default) or `0` to disable built-in per-IP rate limiting.
+  - `GMIC_RL_SESSION_PER_MIN`, `GMIC_RL_UPLOAD_PER_MIN`, `GMIC_RL_PREVIEW_PER_MIN`, `GMIC_RL_APPLY_PER_MIN`: Per-IP per-minute rate limits (defaults: `20`, `30`, `120`, `20`).
