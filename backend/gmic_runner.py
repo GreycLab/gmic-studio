@@ -452,6 +452,7 @@ async def run_gmic_job(
             f"_randomized={int(env_meta.get('randomized', 0))}",
             'status ""',
             cmd_call,
+            *([] if merge_layers else ["if $!>4 k[0-3] fi"]),
             "",
         ]),
         encoding="utf-8",

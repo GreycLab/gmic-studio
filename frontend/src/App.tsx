@@ -57,7 +57,8 @@ function getInitialSession(): Promise<{ session_id: string }> {
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_IMAGE_DIM = 2048;
-const MAX_FILES_PER_UPLOAD = 20;
+const MAX_FILES_PER_UPLOAD = 4;
+const MAX_LAYERS_PER_SESSION = 4;
 
 const INSTITUTION_LINKS = [
   {
@@ -457,6 +458,9 @@ export default function App() {
       if (match) matchedFilenames.push(match.id);
     }
 
+    if (matchedFilenames.length > MAX_LAYERS_PER_SESSION) {
+      matchedFilenames.length = MAX_LAYERS_PER_SESSION;
+    }
     if (matchedFilenames.length === 0) {
       setInitialSamplesPending(false);
       return;
@@ -1353,6 +1357,12 @@ export default function App() {
       if (!isDebugMode) setUserError(msg);
       return;
     }
+    if (layers.length + fileList.length > MAX_LAYERS_PER_SESSION) {
+      const msg = `Session layer limit reached (max ${MAX_LAYERS_PER_SESSION} input layers).`;
+      addLog('error', `[Upload] ${msg}`);
+      if (!isDebugMode) setUserError(msg);
+      return;
+    }
     for (const file of fileList) {
       if (file.size > MAX_UPLOAD_BYTES) {
         const msg = `File "${file.name}" exceeds the ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB limit.`;
@@ -1402,6 +1412,12 @@ export default function App() {
 
   const handleSelectDefaultImages = async (filenames: string[]) => {
     if (!sessionId || filenames.length === 0) return;
+    if (layers.length + filenames.length > MAX_LAYERS_PER_SESSION) {
+      const msg = `Session layer limit reached (max ${MAX_LAYERS_PER_SESSION} input layers).`;
+      addLog('error', `[Sample] ${msg}`);
+      if (!isDebugMode) setUserError(msg);
+      return;
+    }
     setUserError(null);
     setIsLoadingSamples(true);
     try {
@@ -2007,25 +2023,39 @@ export default function App() {
                 {defaultImages.length > 0 && (
                   <button
                     type="button"
+                    disabled={layers.length >= MAX_LAYERS_PER_SESSION}
                     onClick={() => {
                       setSelectedSampleIds([]);
                       setIsSamplesModalOpen(true);
                     }}
-                    title="Add one or more sample images as layers"
-                    className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 neutral:bg-neutral-700 neutral:hover:bg-neutral-800 text-[13px] cursor-pointer"
+                    title={
+                      layers.length >= MAX_LAYERS_PER_SESSION
+                        ? `Maximum ${MAX_LAYERS_PER_SESSION} input layers reached`
+                        : 'Add one or more sample images as layers'
+                    }
+                    className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 neutral:bg-neutral-700 neutral:hover:bg-neutral-800 text-[13px] cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
                   >
                     <ImageIcon size={12} /> Samples
                   </button>
                 )}
                 <label
-                  title="Upload one or more image files as new layers"
-                  className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 neutral:bg-neutral-700 neutral:hover:bg-neutral-800 text-[13px] cursor-pointer"
+                  title={
+                    layers.length >= MAX_LAYERS_PER_SESSION
+                      ? `Maximum ${MAX_LAYERS_PER_SESSION} input layers reached`
+                      : 'Upload one or more image files as new layers'
+                  }
+                  className={`flex items-center gap-1 px-2 py-1 rounded bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 neutral:bg-neutral-700 neutral:hover:bg-neutral-800 text-[13px] ${
+                    layers.length >= MAX_LAYERS_PER_SESSION
+                      ? 'opacity-40 pointer-events-none'
+                      : 'cursor-pointer'
+                  }`}
                 >
                   <Upload size={12} /> Add
                   <input
                     type="file"
                     multiple
                     accept="image/*"
+                    disabled={layers.length >= MAX_LAYERS_PER_SESSION}
                     className="hidden"
                     onChange={(e) => {
                       handleUpload(e.target.files);
@@ -2391,7 +2421,7 @@ export default function App() {
                   Add Sample Images
                 </h3>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 neutral:text-neutral-300">
-                  Select one or more sample images to append as available input layers.
+                  Select up to {Math.max(0, MAX_LAYERS_PER_SESSION - layers.length)} sample image(s) to append as input layers (max {MAX_LAYERS_PER_SESSION} total).
                 </p>
               </div>
               <button
@@ -2407,19 +2437,24 @@ export default function App() {
             <div className="p-4 overflow-y-auto grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3">
               {defaultImages.map((img) => {
                 const isChecked = selectedSampleIds.includes(img.id);
+                const remainingSlots = Math.max(0, MAX_LAYERS_PER_SESSION - layers.length);
+                const isLimitDisabled = !isChecked && selectedSampleIds.length >= remainingSlots;
                 return (
                   <button
                     key={img.id}
                     type="button"
+                    disabled={isLimitDisabled}
                     onClick={() =>
                       setSelectedSampleIds((prev) =>
                         prev.includes(img.id)
                           ? prev.filter((id) => id !== img.id)
-                          : [...prev, img.id]
+                          : prev.length < remainingSlots
+                          ? [...prev, img.id]
+                          : prev
                       )
                     }
                     title={`${img.name} (${img.width}×${img.height})`}
-                    className={`group relative rounded-lg overflow-hidden border-2 aspect-square bg-zinc-200 dark:bg-zinc-950 neutral:bg-neutral-700 transition-all text-left ${
+                    className={`group relative rounded-lg overflow-hidden border-2 aspect-square bg-zinc-200 dark:bg-zinc-950 neutral:bg-neutral-700 transition-all text-left disabled:opacity-40 disabled:cursor-not-allowed ${
                       isChecked
                         ? 'border-sky-500 dark:border-blue-500 neutral:border-sky-400 ring-2 ring-sky-500/30 dark:ring-blue-500/30'
                         : 'border-zinc-300 dark:border-zinc-700 neutral:border-neutral-500 hover:border-zinc-400 dark:hover:border-zinc-500 neutral:hover:border-neutral-400'
@@ -2452,7 +2487,13 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setSelectedSampleIds(defaultImages.map((i) => i.id))}
+                  onClick={() =>
+                    setSelectedSampleIds(
+                      defaultImages
+                        .slice(0, Math.max(0, MAX_LAYERS_PER_SESSION - layers.length))
+                        .map((i) => i.id)
+                    )
+                  }
                   className="px-2.5 py-1 rounded text-xs font-medium bg-zinc-200 hover:bg-zinc-300 dark:bg-zinc-800 dark:hover:bg-zinc-700 neutral:bg-neutral-700 neutral:hover:bg-neutral-800 text-zinc-700 dark:text-zinc-300 neutral:text-neutral-100"
                 >
                   Select all

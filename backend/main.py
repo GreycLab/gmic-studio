@@ -51,8 +51,8 @@ ALLOWED_PREVIEW_DIMS = {320, 480, 640}
 DEFAULT_IMAGE_RE = re.compile(r"^default_image_\d+\.png$")
 MAX_UPLOAD_BYTES = int(os.environ.get("GMIC_MAX_UPLOAD_BYTES", 10 * 1024 * 1024))  # 10 MB
 MAX_IMAGE_DIM = int(os.environ.get("GMIC_MAX_IMAGE_DIM", 2048))
-MAX_FILES_PER_UPLOAD = int(os.environ.get("GMIC_MAX_FILES_PER_UPLOAD", 20))
-MAX_LAYERS_PER_SESSION = int(os.environ.get("GMIC_MAX_LAYERS_PER_SESSION", 64))
+MAX_FILES_PER_UPLOAD = int(os.environ.get("GMIC_MAX_FILES_PER_UPLOAD", 4))
+MAX_LAYERS_PER_SESSION = int(os.environ.get("GMIC_MAX_LAYERS_PER_SESSION", 4))
 UPLOAD_CHUNK_SIZE = 256 * 1024
 
 Image.MAX_IMAGE_PIXELS = max(MAX_IMAGE_DIM * MAX_IMAGE_DIM * 4, 16_777_216)
@@ -523,6 +523,11 @@ async def run_preview(req: ProcessRequest, request: Request):
     input_paths = [p for p in input_paths if p.is_file()]
     if not input_paths:
         return {"outputs": [], "status_updates": None}
+    if len(input_paths) > MAX_LAYERS_PER_SESSION:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Too many input layers (max {MAX_LAYERS_PER_SESSION}).",
+        )
 
     job_id = str(uuid.uuid4())
     job_dir = sdir / "jobs" / job_id
@@ -658,6 +663,11 @@ async def run_full_render(req: ProcessRequest, request: Request):
     input_paths = [p for p in input_paths if p.is_file()]
     if not input_paths:
         raise HTTPException(status_code=400, detail="No input image loaded")
+    if len(input_paths) > MAX_LAYERS_PER_SESSION:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Too many input layers (max {MAX_LAYERS_PER_SESSION}).",
+        )
 
     mode = (
         req.apply_mode
