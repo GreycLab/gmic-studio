@@ -22,11 +22,13 @@ from PIL import Image
 from pydantic import BaseModel
 
 from gmic_runner import (
+    InvalidFilterParamError,
     compute_preview_geometry,
     crop_resize_full_preview_outputs,
     get_full_images_meta,
     prepare_preview_images,
     run_gmic_job,
+    validate_param_values,
 )
 from json_parser import parse_gmic_studio_json
 
@@ -541,6 +543,10 @@ async def run_preview(req: ProcessRequest, request: Request):
         preview_scale = req.preview_scale
 
     param_schemas = [w for w in filt["widgets"] if w["kind"] == "param"]
+    try:
+        validate_param_values(param_schemas, req.params)
+    except InvalidFilterParamError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     current_proc = None
 
@@ -685,6 +691,10 @@ async def run_full_render(req: ProcessRequest, request: Request):
     job_id = str(uuid.uuid4())
     job_dir = sdir / "jobs" / job_id
     param_schemas = [w for w in filt["widgets"] if w["kind"] == "param"]
+    try:
+        validate_param_values(param_schemas, req.params)
+    except InvalidFilterParamError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     try:
         full_meta = get_full_images_meta(input_paths, zoom_factor=filt["zoomFactor"], area_size=req.preview_area_size, randomized=req.randomized)

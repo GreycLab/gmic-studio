@@ -10,6 +10,26 @@ from PIL import Image
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 WORK_DIR = BASE_DIR / "workspace"
+FORBIDDEN_RUN_CALL_RE = re.compile(r"\brun\s*\(")
+
+class InvalidFilterParamError(ValueError):
+    pass
+
+def validate_param_values(
+    param_schemas: list[dict[str, Any]],
+    param_values: dict[int, Any],
+) -> None:
+    for p in param_schemas:
+        ptype = p["type"]
+        if ptype in ("text", "value"):
+            val = param_values.get(p["index"], p["default"])
+            if ptype == "value" and val == p.get("default"):
+                continue
+            if val is not None and FORBIDDEN_RUN_CALL_RE.search(str(val)):
+                pname = p.get("name") or f"#{p['index']}"
+                raise InvalidFilterParamError(
+                    f"Invalid value for parameter '{pname}': calls to 'run()' are not allowed."
+                )
 
 def sanitize_gmic_text(text: str) -> str:
     if not text:
@@ -95,7 +115,10 @@ def format_gmic_arg(param: dict[str, Any], val: Any, triggered_button: int | Non
                 return f"{_format_number(d.get('x', 50))},{_format_number(d.get('y', 50))}"
             return "50,50"
     if ptype in ("text", "value"):
-        s = str(val).replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
+        raw_s = str(val)
+        if (ptype == "text" or val != param.get("default")) and FORBIDDEN_RUN_CALL_RE.search(raw_s):
+            raise InvalidFilterParamError("Calls to 'run()' are not allowed.")
+        s = raw_s.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
         escaped = re.sub(r'(?<!\\)"', r'\"', s)
         trailing_bs = len(escaped) - len(escaped.rstrip("\\"))
         if trailing_bs % 2 == 1:
@@ -419,6 +442,8 @@ async def run_gmic_job(
 ) -> dict[str, Any]:
     if not GMIC_BIN.is_file() or not os.access(GMIC_BIN, os.X_OK):
         raise RuntimeError(f"Required G'MIC binary not found or not executable at {GMIC_BIN}")
+
+    validate_param_values(param_schemas, param_values)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     job_root = output_dir.parent

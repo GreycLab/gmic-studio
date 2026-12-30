@@ -665,6 +665,25 @@ export default function App() {
       zoomOverride?: PreviewZoom
     ) => {
       if (!filt || !sessionId || !filt.hasPreview || currentLayers.length === 0) return;
+      const invalidTextParam = filt.widgets.find(
+        (w): w is ParamSchema =>
+          w.kind === 'param' &&
+          w.type === 'text' &&
+          /\brun\s*\(/.test(String(vals[w.index] ?? w.default ?? ''))
+      );
+      if (invalidTextParam) {
+        if (debounceRef.current) window.clearTimeout(debounceRef.current);
+        if (abortRef.current) {
+          abortRef.current.abort();
+          abortRef.current = null;
+          setIsPreviewLoading(false);
+        }
+        const msg = `Invalid value for "${invalidTextParam.name}": calls to 'run()' are not allowed.`;
+        addLog('warn', `[Preview] ${msg}`);
+        if (!isDebugMode) setUserError(msg);
+        return;
+      }
+      setUserError(null);
       if (!previewEnabled && !forceRun) {
         previewNeedsRefreshRef.current = true;
         return;
