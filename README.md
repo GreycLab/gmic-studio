@@ -219,9 +219,13 @@ GMIC_WORKSPACE_TTL_SEC=1800
 > **Important — Run Uvicorn with `--workers 1`:**
 > In-memory state (the global job concurrency semaphore, active preview/apply process tracking for cancellation, and per-IP rate-limiting buckets) lives inside the Python process. Always run **a single Uvicorn worker** (`--workers 1`) and bind it only to localhost (`--host 127.0.0.1 --port 8000`) behind a reverse proxy.
 
-### 2. Run Behind an HTTPS Reverse Proxy (Nginx Example)
+### 2. Run Behind an HTTPS Reverse Proxy (Nginx or Apache)
 
-Always terminate **TLS (HTTPS)** at a reverse proxy (Nginx or Caddy) so the `Secure` attribute is enabled on the `gmic_client_id` cookie, and enforce proxy-level rate limiting and body-size limits before requests reach Python.
+> **Note:** Vite is only used during local development (`./run.sh`). In production, `npm run build` outputs pure static assets in `frontend/dist/`, so you can use **Nginx**, **Apache**, or **Caddy** as the public HTTPS web server while keeping Uvicorn (`--workers 1`) dedicated to `/api/...`.
+
+Always terminate **TLS (HTTPS)** at the reverse proxy so the `Secure` attribute is enabled on the `gmic_client_id` cookie, and enforce proxy-level rate limiting and body-size limits before requests reach Python.
+
+#### Option A: Nginx
 
 Example `/etc/nginx/sites-available/gmic-studio`:
 
@@ -279,7 +283,54 @@ server {
 }
 ```
 
-When running behind Nginx/Caddy on localhost, pass `--proxy-headers --forwarded-allow-ips=127.0.0.1` to Uvicorn so `_get_client_ip` reads the real client IP from `X-Forwarded-For`.
+#### Option B: Apache
+
+Enable the required modules (`sudo a2enmod ssl proxy proxy_http headers`), then configure `/etc/apache2/sites-available/gmic-studio.conf` to serve `frontend/dist/` and `data/thumbnails/` directly while proxying `/api` to Uvicorn (Apache cannot host FastAPI directly via `mod_wsgi`, as FastAPI requires an async single-worker ASGI process):
+
+```apache
+<VirtualHost *:443>
+    ServerName gmic-studio.example.org
+
+    SSLEngine on
+    SSLCertificateFile      /etc/letsencrypt/live/gmic-studio.example.org/fullchain.pem
+    SSLCertificateKeyFile /etc/letsencrypt/live/gmic-studio.example.org/privkey.pem
+
+    # Security headers
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "DENY"
+    Header always set Referrer-Policy "same-origin"
+
+    # Max 4 files * 10 MB + multipart overhead (45 MB)
+    LimitRequestBody 47185920
+
+    # Serve static frontend bundle directly with Apache
+    DocumentRoot /opt/gmic-studio/frontend/dist
+    <Directory /opt/gmic-studio/frontend/dist>
+        Options -Indexes +FollowSymLinks
+        AllowOverride None
+        Require all granted
+    </Directory>
+
+    # Serve filter thumbnails directly with Apache
+    Alias /thumbnails /opt/gmic-studio/data/thumbnails
+    <Directory /opt/gmic-studio/data/thumbnails>
+        Options -Indexes
+        AllowOverride None
+        Require all granted
+        Header set Cache-Control "public, max-age=86400"
+    </Directory>
+
+    # Forward /api to Uvicorn (127.0.0.1:8000) with >90s timeout for /api/apply
+    ProxyPreserveHost On
+    ProxyRequests Off
+    RequestHeader set X-Forwarded-Proto "https"
+    ProxyPass        /api http://127.0.0.1:8000/api timeout=120
+    ProxyPassReverse /api http://127.0.0.1:8000/api
+</VirtualHost>
+```
+
+When running behind Nginx, Apache, or Caddy on localhost, pass `--proxy-headers --forwarded-allow-ips=127.0.0.1` to Uvicorn so `_get_client_ip` reads the real client IP from `X-Forwarded-For`.
 
 ### 3. Run as an Unprivileged `systemd` Service
 
@@ -341,7 +392,7 @@ Look for:
 
 - **Firewall**: Only expose ports `80` and `443` publicly (`ufw allow 80,443/tcp`); keep port `8000` bound to `127.0.0.1`.
 - **Disable dev bundle**: Ensure `frontend/dist` is freshly built (`npm run build`) and never run `vite` (`./run.sh`) in production.
-- **Updates**: Keep OS security updates (`bubblewrap`, `python3`, `nginx`, kernel) current and periodically rebuild `data/gmic` (`make gmic_studio`) + run `./gmic update_gmic_studio` in `data/`.
+- **Updates**: Keep OS security updates (`bubblewrap`, `python3`, `nginx`/`apache2`, kernel) current and periodically rebuild `data/gmic` (`make gmic_studio`) + run `./gmic update_gmic_studio` in `data/`.
 
 ---
 
