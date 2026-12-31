@@ -1211,7 +1211,7 @@ export const CanvasViewport: React.FC<Props> = ({
           </div>
         ) : !displayUrl ? (
           <div
-            className={`flex flex-col items-center justify-center text-center p-8 rounded-xl border-2 border-dashed transition-colors ${
+            className={`flex flex-col items-center text-center p-6 sm:p-8 max-h-full rounded-xl border-2 border-dashed transition-colors ${
               defaultImages.length > 0 ? 'max-w-2xl w-full' : 'max-w-md'
             } ${
               isDragOverEmpty
@@ -1219,17 +1219,17 @@ export const CanvasViewport: React.FC<Props> = ({
                 : 'border-zinc-300 dark:border-zinc-800 neutral:border-neutral-500 bg-white/60 dark:bg-zinc-900/50 neutral:bg-neutral-600/80'
             }`}
           >
-            <p className="text-lg font-semibold text-zinc-700 dark:text-zinc-200 neutral:text-neutral-100 mb-1">
+            <p className="text-lg font-semibold text-zinc-700 dark:text-zinc-200 neutral:text-neutral-100 mb-1 shrink-0">
               {selectedFilter && selectedFilter.command !== '_none_'
                 ? `Selected filter: ${selectedFilter.name}`
                 : 'No image loaded'}
             </p>
-            <p className="text-sm text-zinc-500 dark:text-zinc-400 neutral:text-neutral-300 mb-5">
+            <p className="text-sm text-zinc-500 dark:text-zinc-400 neutral:text-neutral-300 mb-5 shrink-0">
               {selectedFilter && selectedFilter.command !== '_none_'
                 ? 'Import one or more images below (or pick a sample image) to preview this filter.'
                 : 'Drag & drop images here, click below to import, or try a sample image.'}
             </p>
-            <label className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-sky-500 hover:bg-sky-600 dark:bg-blue-700 dark:hover:bg-blue-600 neutral:bg-blue-600 neutral:hover:bg-blue-500 text-white font-medium text-sm shadow-lg cursor-pointer transition-colors">
+            <label className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-sky-500 hover:bg-sky-600 dark:bg-blue-700 dark:hover:bg-blue-600 neutral:bg-blue-600 neutral:hover:bg-blue-500 text-white font-medium text-sm shadow-lg cursor-pointer transition-colors shrink-0">
               <Upload size={17} />
               Import Image
               <input
@@ -1243,16 +1243,16 @@ export const CanvasViewport: React.FC<Props> = ({
                 }}
               />
             </label>
-            <p className="text-xs text-zinc-400 dark:text-zinc-500 neutral:text-neutral-300 mt-2.5">
+            <p className="text-xs text-zinc-400 dark:text-zinc-500 neutral:text-neutral-300 mt-2.5 shrink-0">
               Max 2048×2048 px, 10 MB per image
             </p>
 
             {defaultImages.length > 0 && (
-              <div className="w-full mt-6 pt-5 border-t border-zinc-200 dark:border-zinc-800 neutral:border-neutral-700">
-                <p className="text-sm font-medium text-zinc-600 dark:text-zinc-300 neutral:text-neutral-200 mb-3">
+              <div className="w-full mt-5 pt-4 border-t border-zinc-200 dark:border-zinc-800 neutral:border-neutral-700 flex flex-col min-h-0">
+                <p className="text-sm font-medium text-zinc-600 dark:text-zinc-300 neutral:text-neutral-200 mb-3 shrink-0">
                   Or start with a sample image:
                 </p>
-                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5 max-h-64 overflow-y-auto p-1">
+                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5 min-h-0 overflow-y-auto p-1">
                   {defaultImages.map((img) => (
                     <button
                       key={img.id}
